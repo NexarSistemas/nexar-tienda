@@ -2,6 +2,18 @@
 
 Registro de avances hechos por Codex, Copilot, Gemini o ChatGPT.
 
+## 2026-12-15 - Codex - fix/carrito-altas-simultaneas
+
+- Issue #199. Serializa altas, bajas y vaciado del carrito por pestaña y
+  bloquea el cobro mientras haya operaciones pendientes o errores por revisar.
+- Ante un error, la revisión consulta la sesión y continúa las entradas
+  pendientes. La operación fallida requiere una nueva confirmación manual.
+- Regresión en Chromium con SQLite ficticia, latencia controlada y errores
+  simulados. Ejecutar con Playwright y Edge mediante
+  `python tests/pos_carrito_browser.py`.
+- La coordinación multipestaña queda fuera del alcance. Falta validar con
+  un lector de códigos de barras físico.
+
 ## 2026-12-15 - Codex - fix/demo-activacion-duplicada
 
 - Issue #197: preserva una DEMO local confirmada ante registro fallido y

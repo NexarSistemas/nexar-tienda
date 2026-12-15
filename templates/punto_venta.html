@@ -199,6 +199,10 @@
       </div>
 
       <div class="p-3">
+        <div id="cartError" class="alert alert-danger d-none" role="alert">
+          <span id="cartErrorMessage"></span>
+          <button id="btnRevisarCarrito" class="btn btn-sm btn-outline-danger mt-2" type="button">Revisar carrito</button>
+        </div>
         <button class="btn btn-lg w-100 fw-bold" id="btnCobrar" type="submit" style="background:linear-gradient(135deg,#dbeafe,var(--white));color:var(--sidebar-bg);font-size:1.1rem;border:none;">
           <i class="fas fa-check-circle me-2"></i>CONFIRMAR VENTA
         </button>
@@ -218,6 +222,10 @@ document.addEventListener('DOMContentLoaded', function () {
   let currentProduct = null;
   let searchTimer = null;
   let lastResults = [];
+  const cartQueue = [];
+  let cartBusy = false;
+  let cartNeedsReview = false;
+  let saleSubmitting = false;
 
   const busqueda = document.getElementById('busqueda');
   const btnBuscar = document.getElementById('btn-buscar');
@@ -238,6 +246,10 @@ document.addEventListener('DOMContentLoaded', function () {
   const dispVuelto = document.getElementById('dispVuelto');
   const cashPanel = document.getElementById('cashPanel');
   const formVenta = document.getElementById('form-venta');
+  const btnCobrar = document.getElementById('btnCobrar');
+  const cartError = document.getElementById('cartError');
+  const cartErrorMessage = document.getElementById('cartErrorMessage');
+  const btnRevisarCarrito = document.getElementById('btnRevisarCarrito');
   const btnCancelarVenta = document.getElementById('btnCancelarVenta');
   const btnTemporada = document.getElementById('btn-temporada');
   const csrfToken = document.querySelector('input[name="csrf_token"]')?.value || '';
@@ -262,23 +274,88 @@ document.addEventListener('DOMContentLoaded', function () {
     return Boolean(parseInt(product?.permite_fraccionado || product?.por_peso || 0, 10)) || ['kg', 'gramo', 'litro', 'ml', 'docena'].includes(tipoUnidad);
   }
 
-  async function fetchCart() {
-    try {
-      const response = await fetch('/api/carrito/agregar', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrfToken },
-        body: JSON.stringify({ producto_id: -1, cantidad: 0 })
-      });
-      if (!response.ok) {
-        throw new Error('No se pudo cargar el carrito');
-      }
-      const data = await response.json();
-      cart = Array.isArray(data?.carrito) ? data.carrito : [];
-    } catch (_error) {
-      cart = [];
+  function cartBlocksCheckout() {
+    return saleSubmitting || cartBusy || cartNeedsReview || cartQueue.length > 0;
+  }
+
+  function updateCartControls() {
+    btnCobrar.disabled = cartBlocksCheckout();
+    btnRevisarCarrito.disabled = cartBusy;
+  }
+
+  async function requestCart(path, payload, { vaciar = false } = {}) {
+    const response = await fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrfToken },
+      body: JSON.stringify(payload)
+    });
+    const data = await response.json();
+    if (!response.ok || data?.ok !== true || (!vaciar && !Array.isArray(data.carrito))) {
+      throw new Error(data?.error || 'La operación no se pudo confirmar.');
     }
+    cart = vaciar ? [] : data.carrito;
     renderCart();
     updateTotals();
+  }
+
+  function fetchCart() {
+    return requestCart('/api/carrito/agregar', { producto_id: -1, cantidad: 0 });
+  }
+
+  function showCartError(label, error) {
+    cartNeedsReview = true;
+    cartErrorMessage.textContent = `${label}. ${error.message} Revisá el carrito antes de cobrar o volver a realizar la operación.`;
+    cartError.classList.remove('d-none');
+  }
+
+  async function drainCartQueue() {
+    if (cartBusy || cartNeedsReview || !cartQueue.length) {
+      return;
+    }
+    cartBusy = true;
+    updateCartControls();
+    try {
+      while (cartQueue.length && !cartNeedsReview) {
+        // Sacar la operación antes de enviarla evita repetir un resultado incierto.
+        const { label, run } = cartQueue.shift();
+        try {
+          await run();
+        } catch (error) {
+          showCartError(label, error);
+        }
+      }
+    } finally {
+      cartBusy = false;
+      updateCartControls();
+    }
+  }
+
+  function enqueueCart(label, run) {
+    if (saleSubmitting) {
+      return;
+    }
+    cartQueue.push({ label, run });
+    void drainCartQueue();
+  }
+
+  async function reviewCart() {
+    if (cartBusy || !cartNeedsReview) {
+      return;
+    }
+    cartBusy = true;
+    updateCartControls();
+    try {
+      await fetchCart();
+      cartNeedsReview = false;
+      cartError.classList.add('d-none');
+    } catch (error) {
+      showCartError('No se pudo consultar el carrito', error);
+    } finally {
+      cartBusy = false;
+      updateCartControls();
+    }
+    // Las entradas posteriores siguen pendientes y aún no se enviaron.
+    void drainCartQueue();
   }
 
   async function searchProducts(term) {
@@ -386,7 +463,7 @@ document.addEventListener('DOMContentLoaded', function () {
     }
   }
 
-  async function confirmarItem() {
+  function confirmarItem() {
     if (!currentProduct) {
       return;
     }
@@ -406,31 +483,18 @@ document.addEventListener('DOMContentLoaded', function () {
       return;
     }
 
-    try {
-      const response = await fetch('/api/carrito/agregar', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrfToken },
-        body: JSON.stringify({
-          producto_id: currentProduct.id,
-          variante_id: currentProduct.variante_id || null,
-          cantidad: cantidad
-        })
-      });
-      const data = await response.json();
-      if (!data.ok) {
-        showAlert(data.error || 'No se pudo agregar el producto.', 'danger');
-        return;
-      }
-      cart = data.carrito || [];
-      renderCart();
-      updateTotals();
-      prodSuggestion.classList.add('d-none');
-      currentProduct = null;
-      cantInput.value = '1';
-      busqueda.focus();
-    } catch (error) {
-      showAlert('Error al agregar al carrito.', 'danger');
-    }
+    const product = currentProduct;
+    const payload = {
+      producto_id: product.id,
+      variante_id: product.variante_id || null,
+      cantidad
+    };
+    currentProduct = null;
+    prodSuggestion.classList.add('d-none');
+    cantInput.value = '1';
+    busqueda.focus();
+    enqueueCart(`Error al agregar ${product.descripcion} (cantidad: ${cantidad})`,
+      () => requestCart('/api/carrito/agregar', payload));
   }
 
   function renderCart() {
@@ -491,32 +555,18 @@ document.addEventListener('DOMContentLoaded', function () {
     calcVuelto();
   }
 
-  async function removeItem(index) {
+  function removeItem(index) {
     const item = cart[index];
     if (!item) {
       return;
     }
-    try {
-      const response = await fetch('/api/carrito/quitar/' + item.producto_id, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrfToken },
-        body: JSON.stringify({ variante_id: item.variante_id || null })
-      });
-      const data = await response.json();
-      if (!data.ok) {
-        showAlert(data.error || 'No se pudo quitar el producto.', 'danger');
-        return;
-      }
-      cart = data.carrito || [];
-      renderCart();
-      updateTotals();
-    } catch (error) {
-      showAlert('Error al quitar el producto.', 'danger');
-    }
+    const path = '/api/carrito/quitar/' + item.producto_id;
+    const payload = { variante_id: item.variante_id || null };
+    enqueueCart(`Error al quitar ${item.descripcion}`, () => requestCart(path, payload));
   }
 
   async function cancelarVenta() {
-    if (cart.length) {
+    if (cart.length || cartBlocksCheckout()) {
       const result = await Swal.fire({
         title: '¿Cancelar la venta actual?',
         text: 'Se quitarán los productos cargados del ticket actual.',
@@ -533,29 +583,17 @@ document.addEventListener('DOMContentLoaded', function () {
         return;
       }
     }
-    try {
-      const response = await fetch('/api/carrito/vaciar', {
-        method: 'POST',
-        headers: { 'X-CSRFToken': csrfToken }
-      });
-      const data = await response.json();
-      if (!data.ok) {
-        showAlert(data.error || 'No se pudo vaciar el carrito.', 'danger');
-        return;
-      }
-      cart = [];
-      currentProduct = null;
-      prodSuggestion.classList.add('d-none');
+    currentProduct = null;
+    prodSuggestion.classList.add('d-none');
+    busqueda.value = '';
+    searchDropdown.classList.add('d-none');
+    busqueda.focus();
+    enqueueCart('Error al vaciar el carrito', async () => {
+      await requestCart('/api/carrito/vaciar', {}, { vaciar: true });
       dtoAdicionalInput.value = '0';
       recibidoInput.value = '0';
-      renderCart();
       updateTotals();
-      busqueda.value = '';
-      searchDropdown.classList.add('d-none');
-      busqueda.focus();
-    } catch (error) {
-      showAlert('Error al limpiar la venta.', 'danger');
-    }
+    });
   }
 
   busqueda.addEventListener('input', function () {
@@ -638,6 +676,11 @@ document.addEventListener('DOMContentLoaded', function () {
   }
 
   formVenta.addEventListener('submit', function (event) {
+    if (cartBlocksCheckout()) {
+      event.preventDefault();
+      showAlert('Esperá a que se actualice el carrito y revisá cualquier error antes de cobrar.', 'warning');
+      return;
+    }
     if (!cart.length) {
       event.preventDefault();
       showAlert('Agregá productos al ticket antes de confirmar.', 'warning');
@@ -670,17 +713,16 @@ document.addEventListener('DOMContentLoaded', function () {
     }
     clienteNombre.value = clienteSel.options[clienteSel.selectedIndex].text;
     descuentoAdicional.value = Math.max(0, parseFloat(dtoAdicionalInput.value || 0)).toFixed(2);
-    document.getElementById('btnCobrar').disabled = true;
+    saleSubmitting = true;
+    updateCartControls();
   });
 
   btnCancelarVenta.addEventListener('click', cancelarVenta);
+  btnRevisarCarrito.addEventListener('click', reviewCart);
 
   clienteNombre.value = clienteSel.options[clienteSel.selectedIndex].text;
   setMedio(document.querySelector('.medio-btn.active'));
-  fetchCart().catch(() => {
-    renderCart();
-    updateTotals();
-  });
+  enqueueCart('No se pudo cargar el carrito', fetchCart);
 });
 </script>
 {% endblock %}
