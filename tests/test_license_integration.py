@@ -3954,6 +3954,149 @@ class LicenseIntegrationTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(post_mock.call_count, 1)
 
+    def test_demo_201_409_consulta_vacia_preserva_confirmacion_solapada(self):
+        import services.supabase_license_api as api
+
+        app = self.app_module.create_app()
+        self.database.set_config({"activation_initial_completed": "0"})
+        os.environ["SUPABASE_URL"] = "https://demo.supabase.co"
+        os.environ["SUPABASE_KEY"] = "test-key"
+        form = {"titular_nombre": "Admin Comercio", "negocio": "Comercio Central",
+                "email": "admin@comercio.com", "telefono": "264555000",
+                "rubro": "almacen", "plan_destino": "DEMO", "accept_license_agreement": "1"}
+        confirmed = {}
+        statuses = []
+        nested = False
+
+        def send(client):
+            from flask import session
+            with app.test_request_context("/activacion-inicial", method="POST", data=form):
+                session["user"] = {"rol": "Administrador", "id": 1, "username": "admin"}
+                return self.routes_main.activacion_inicial.__wrapped__()
+
+        def post(*args, **kwargs):
+            nonlocal nested
+            if not nested:
+                nested = True
+                # La primera solicitud termina mientras la otra espera la red.
+                with app.test_client() as other:
+                    self.assertEqual(send(other).status_code, 302)
+                confirmed.update(self.database.get_config())
+                statuses.append(409)
+                return mock.Mock(status_code=409, text='{"code":"23505","message":"duplicate key"}')
+            statuses.append(201)
+            return mock.Mock(status_code=201, text="[]")
+
+        with mock.patch.object(self.routes_main, "_is_initial_activation_completed", return_value=False), \
+             mock.patch.object(self.app_module.db, "count_usuarios", return_value=1), \
+             mock.patch.object(self.app_module.db, "necesita_configuracion_inicial_rubro", return_value=False), \
+             mock.patch.object(self.routes_main, "find_demo_requests_for_identity", return_value=(True, "ok", [])), \
+             mock.patch.object(self.routes_main, "generate_activation_id", return_value=("NXID-DEMO-001", {"host": "demo"})), \
+             mock.patch.object(self.routes_main, "get_current_hwid", return_value="NXID-DEMO-001"), \
+             mock.patch.object(api.requests, "post", side_effect=post):
+            with app.test_client() as client:
+                response = send(client)
+        self.assertEqual(statuses, [201, 409])
+        current = self.database.get_config()
+        for key in ("demo_mode", "license_tier", "license_plan", "demo_install_date",
+                    "demo_expires_at", "activation_demo_request_key", "activation_initial_completed",
+                    "activation_demo_eligibility_state"):
+            self.assertEqual(current[key], confirmed[key], key)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.database.get_license_info()["tier"], "DEMO")
+        self.assertEqual(self.permisos.get_modulos_activos(), get_modulos_plan("DEMO"))
+
+    def test_demo_invalida_no_recibe_acceso_ni_dias_con_consulta_vacia(self):
+        from flask import session
+
+        app = self.app_module.create_app()
+        form = {"titular_nombre": "Admin", "negocio": "Comercio", "email": "admin@comercio.com",
+                "telefono": "264555000", "rubro": "almacen", "plan_destino": "DEMO",
+                "accept_license_agreement": "1"}
+        for state in ("expired", "blocked", "unconfirmed"):
+            with self.subTest(state=state):
+                expires = date.today() if state == "expired" else date.today() + timedelta(days=10)
+                self.database.set_config({
+                    "activation_initial_completed": "0", "demo_mode": "0" if state == "unconfirmed" else "1",
+                    "license_tier": "SIN_PLAN" if state == "unconfirmed" else "DEMO", "license_plan": "DEMO",
+                    "activation_demo_request_key": "" if state == "unconfirmed" else "NXID-DEMO-001|admin@comercio.com|nexar-tienda",
+                    "activation_demo_eligibility_state": state,
+                    "demo_install_date": (date.today() - timedelta(days=14)).isoformat(),
+                    "demo_expires_at": expires.isoformat(),
+                })
+                before = self.database.get_config()
+                with app.test_request_context("/activacion-inicial", method="POST", data=form), \
+                     mock.patch.object(self.routes_main, "find_demo_requests_for_identity", return_value=(True, "ok", [])), \
+                     mock.patch.object(self.routes_main, "create_demo_request", return_value=(False, "Error en Supabase (409).")) as create, \
+                     mock.patch.object(self.routes_main, "generate_activation_id", return_value=("NXID-DEMO-001", {})), \
+                     mock.patch.object(self.routes_main, "get_current_hwid", return_value="NXID-DEMO-001"):
+                    session["user"] = {"rol": "Administrador", "id": 1, "username": "admin"}
+                    self.routes_main.activacion_inicial.__wrapped__()
+                after = self.database.get_config()
+                self.assertEqual(after["demo_install_date"], before["demo_install_date"])
+                self.assertEqual(after["demo_expires_at"], before["demo_expires_at"])
+                self.assertEqual(self.permisos.get_modulos_activos(), set())
+                if state != "unconfirmed":
+                    create.assert_not_called()
+                else:
+                    create.assert_called_once()
+
+    def test_demo_solicitudes_en_threads_se_serializan(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+
+        app = self.app_module.create_app()
+        entered = Event()
+        release = Event()
+        second_started = Event()
+        second_entered = Event()
+
+        @self.routes_main._serialize_demo_activation
+        def activate(first):
+            if first:
+                entered.set()
+                self.assertTrue(release.wait(5))
+            else:
+                second_entered.set()
+
+        def run(first):
+            with app.test_request_context("/activacion-inicial", method="POST", data={"plan": "DEMO"}):
+                if not first:
+                    second_started.set()
+                activate(first)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(run, True)
+            try:
+                self.assertTrue(entered.wait(5))
+                second = pool.submit(run, False)
+                self.assertTrue(second_started.wait(5))
+                self.assertFalse(second_entered.wait(0.1))
+            finally:
+                release.set()
+            first.result(timeout=5)
+            second.result(timeout=5)
+        self.assertTrue(second_entered.is_set())
+
+    def test_confirmacion_local_demo_rechaza_estados_invalidos(self):
+        valid = {"activation_demo_request_key": "NXID-DEMO-001|admin@comercio.com|nexar-tienda",
+                 "demo_mode": "1", "license_tier": "DEMO", "license_plan": "DEMO",
+                 "demo_install_date": (date.today() - timedelta(days=4)).isoformat(),
+                 "demo_expires_at": (date.today() + timedelta(days=10)).isoformat(),
+                 "activation_demo_eligibility_state": "active", "license_status": "activa"}
+        for change in ({}, {"demo_expires_at": date.today().isoformat()},
+                       {"activation_demo_eligibility_state": "blocked"},
+                       {"activation_demo_request_key": ""},
+                       {"activation_demo_request_key": "OTRA|admin@comercio.com|nexar-tienda"},
+                       {"activation_demo_request_key": "NXID-DEMO-001|admin@comercio.com|otro-producto"},
+                       {"demo_install_date": "invalida"}, {"license_status": "bloqueada"}, {"demo_mode": "0"}):
+            with self.subTest(change=change):
+                self.database.set_config(dict(valid, **change))
+                before = self.database.get_config()
+                self.assertEqual(self.routes_main._has_confirmed_local_demo(
+                    "NXID-DEMO-001", "admin@comercio.com", "nexar-tienda"), not bool(change))
+                self.assertEqual(self.database.get_config(), before)
+
     def test_activacion_inicial_demo_conflicto_reconsulta_y_recupera_activa(self):
         app = self.app_module.create_app()
         self.database.add_usuario("admin", "Abc123$", "Administrador", "Admin Comercio")

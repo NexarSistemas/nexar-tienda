@@ -5669,8 +5669,39 @@ def mi_plan_solicitar_upgrade():
     return redirect(url_for("main.mi_plan"))
 
 
+# El launcher desktop atiende solicitudes en threads del mismo proceso.
+_demo_activation_lock = threading.RLock()
+
+
+def _serialize_demo_activation(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        plan = request.form.get("plan_destino", "") or request.form.get("plan", "")
+        if request.method == "POST" and normalize_plan(plan, default="DEMO") == "DEMO":
+            with _demo_activation_lock:
+                return view(*args, **kwargs)
+        return view(*args, **kwargs)
+    return wrapped
+
+
+def _has_confirmed_local_demo(activation_id, email, product_name):
+    cfg = db.get_config()
+    if cfg.get("activation_demo_request_key") != _demo_dedupe_key(activation_id, email, product_name):
+        return False
+    if cfg.get("activation_demo_eligibility_state") in {DEMO_BLOCKED, DEMO_EXPIRED, DEMO_ALREADY_USED}:
+        return False
+    try:
+        started = date.fromisoformat(cfg.get("demo_install_date", ""))
+        expires = date.fromisoformat(cfg.get("demo_expires_at", ""))
+    except (ValueError, TypeError):
+        return False
+    return (started <= date.today() < expires and cfg.get("demo_mode") == "1"
+            and db.get_license_info().get("tier") == "DEMO")
+
+
 @main_bp.route("/activacion-inicial", methods=["GET", "POST"])
 @login_required
+@_serialize_demo_activation
 def activacion_inicial():
     license_info = db.get_license_info()
     if _is_initial_activation_completed(license_info):
@@ -5712,16 +5743,18 @@ def activacion_inicial():
             cfg = db.get_config()
             demo_status = _get_initial_demo_status()
             local_confirmed = bool(str(cfg.get("activation_demo_request_key", "") or "").strip())
-            if local_confirmed and demo_status.get("vencido"):
+            local_blocked = (
+                cfg.get("activation_demo_eligibility_state") == DEMO_BLOCKED
+                or license_info.get("estado") in {"bloqueada", "suspendida", "revocada", "anulada"}
+            )
+            if local_confirmed and (demo_status.get("vencido") or local_blocked):
                 result = DemoEligibilityResult(
-                    state=DEMO_EXPIRED,
-                    message="Tu periodo de prueba finalizo. Elegi BASICA, PRO o FULL para continuar usando Nexar Comercio.",
+                    state=DEMO_BLOCKED if local_blocked else DEMO_EXPIRED,
+                    message=("No es posible iniciar la prueba gratuita para este equipo. Contactá a soporte."
+                             if local_blocked else "Tu periodo de prueba finalizo. Elegi BASICA, PRO o FULL para continuar usando Nexar Comercio."),
                 )
-                _persist_demo_eligibility_state(result)
-                flash(
-                    "Tu periodo de prueba finalizo. Elegi BASICA, PRO o FULL para continuar usando Nexar Comercio.",
-                    "warning",
-                )
+                _persist_unverified_demo_without_permissions(result)
+                flash(result.message, "warning")
                 return render_template(
                     "activacion_inicial.html",
                     customer_profile=profile,
@@ -5733,7 +5766,7 @@ def activacion_inicial():
                     checkout_pending=_get_checkout_pending_context(),
                     demo_access=_get_initial_demo_access_context(),
                 )
-            if local_confirmed and demo_status.get("demo") and not demo_status.get("vencido"):
+            if _has_confirmed_local_demo(activation_id, profile["email"], product_name):
                 _persist_activation_customer_profile(profile, completed=True, selected_plan=selected_plan)
                 flash("DEMO activada correctamente por 14 días. Ya podés usar el sistema.", "success")
                 return redirect(url_for("dashboard"))
@@ -5845,8 +5878,17 @@ def activacion_inicial():
                 machine_id=getattr(identity, "machine_id", ""),
                 email=profile["email"],
             )
-            if retry_lookup_ok:
-                retry_result = resolve_demo_eligibility_from_records(identity=identity, records=retry_records)
+            # Una respuesta fallida no invalida una confirmación local posterior
+            # a la lectura inicial. Un bloqueo remoto explícito sigue prevaleciendo.
+            retry_result = (
+                resolve_demo_eligibility_from_records(identity=identity, records=retry_records)
+                if retry_lookup_ok else None
+            )
+            if (retry_result is None or retry_result.state == DEMO_ELIGIBLE) and _has_confirmed_local_demo(
+                activation_id, profile["email"], product_name
+            ):
+                return redirect(url_for("dashboard"))
+            if retry_result is not None:
                 _persist_demo_eligibility_state(retry_result)
                 if retry_result.state == DEMO_ACTIVE and retry_result.can_recover_demo:
                     _recover_remote_demo(profile, retry_result, activation_id, product_name)

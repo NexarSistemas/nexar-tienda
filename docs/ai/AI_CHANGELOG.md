@@ -2,6 +2,18 @@
 
 Registro de avances hechos por Codex, Copilot, Gemini o ChatGPT.
 
+## 2026-12-15 - Codex - fix/demo-activacion-duplicada
+
+- Issue #197: preserva una DEMO local confirmada ante registro fallido y
+  recuperación vacía, verificando identidad/producto, fechas y permisos vigentes.
+- Serializa los POST DEMO entre threads del proceso desktop para evitar que
+  una solicitud solapada invalide la activación confirmada por otra.
+- Agrega regresión HTTP 201 → 409, pruebas de concurrencia y estados inválidos.
+- Sin cambios remotos, licencias generales, precios, planes, UI ni versionado.
+- Validación: suite completa 590 OK; regresiones finales 7 OK; diff check OK.
+- Límite: la exclusión cubre threads del proceso desktop; no coordina procesos
+  independientes. Instalador Windows pendiente antes de distribuir.
+
 ## 2026-08-27 - Codex - fix/compatibilidad-tiendanube-arca
 
 ### Tarea
