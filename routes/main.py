@@ -436,7 +436,18 @@ def _validar_fila_importacion_producto(row: dict[str, str], row_number: int, rub
 
 
 def _leer_csv_productos(contenido: str, rubro_actual: str, errores: list[str]) -> list[dict[str, str]]:
-    reader = csv.reader(StringIO(contenido), strict=True)
+    # Solo elegir punto y coma cuando sus encabezados identifican la plantilla.
+    # Si no, conservar el comportamiento y los errores habituales con coma.
+    columnas = {}
+    for candidato in (",", ";"):
+        try:
+            encabezados = next(csv.reader(StringIO(contenido), delimiter=candidato, strict=True), [])
+        except csv.Error:
+            encabezados = []
+        columnas[candidato] = {_normalizar_csv_header(col) for col in encabezados}
+    delimiter = ";" if (PRODUCTOS_IMPORT_REQUIRED_COLUMNS <= columnas[";"]
+                        and not PRODUCTOS_IMPORT_REQUIRED_COLUMNS <= columnas[","]) else ","
+    reader = csv.reader(StringIO(contenido), delimiter=delimiter, strict=True)
     row_number = 1
     filas = []
     try:

@@ -29,13 +29,13 @@ class ProductosCsvGeneralTests(unittest.TestCase):
             session["user"] = {"id": user_id, "username": "admin", "rol": "Administrador"}
             session["_csrf_token"] = "csv-csrf"
 
-    def subir(self, filas, *, generar=False, decision=None):
+    def subir(self, filas, *, generar=False, decision=None, delimitador=",", bom=False):
         contenido = io.StringIO()
-        writer = csv.writer(contenido)
+        writer = csv.writer(contenido, delimiter=delimitador)
         writer.writerow(("descripcion", "costo", "precio_venta", "stock_actual", "unidad", "codigo_barras"))
         writer.writerows(filas)
         data = {
-            "archivo_csv": (io.BytesIO(contenido.getvalue().encode("utf-8")), "productos.csv"),
+            "archivo_csv": (io.BytesIO(contenido.getvalue().encode("utf-8-sig" if bom else "utf-8")), "productos.csv"),
             "csrf_token": "csv-csrf",
             "generar_codigo_barras_interno": str(int(generar)),
         }
@@ -134,6 +134,30 @@ class ProductosCsvGeneralTests(unittest.TestCase):
         self.assertIn("Fila 5: stock_actual no puede ser negativo.", body)
         self.assertIn("Fila 6: stock_actual debe ser finito.", body)
         self.assertEqual(self.productos(), [])
+
+    def test_delimitadores_bom_comillas_y_duplicados(self):
+        for delimitador in (",", ";"):
+            for bom in (False, True):
+                with self.subTest(delimitador=delimitador, bom=bom):
+                    nombre = f'Café "especial", té; {ord(delimitador)} {bom}'
+                    filas = [(nombre, "12,5", 20, 1, "unidad", "")]
+                    self.assertEqual(self.subir(filas, delimitador=delimitador, bom=bom).status_code, 302)
+                    self.assertEqual(self.productos()[-1], (nombre, "", 20, 1))
+                    antes = self.productos()
+                    revision = self.subir(filas, delimitador=delimitador, bom=bom)
+                    self.assertIn("coincide por nombre con el catálogo", revision.get_data(as_text=True))
+                    self.assertEqual(self.productos(), antes)
+                    self.assertEqual(self.subir(filas, delimitador=delimitador, bom=bom, decision="omitir").status_code, 302)
+                    self.assertEqual(self.productos(), antes)
+
+    def test_punto_coma_rechaza_lote_invalido_y_monto_ambiguo_sin_persistencia(self):
+        for invalido in ("1.234,56", "no-numérico"):
+            with self.subTest(invalido=invalido):
+                filas = [("Válido", 5, 10, 2, "unidad", ""),
+                         ("Inválido", invalido, 16, 1, "unidad", "")]
+                respuesta = self.subir(filas, delimitador=";", bom=True)
+                self.assertIn("Fila 3: costo debe ser numérico", respuesta.get_data(as_text=True))
+                self.assertEqual(self.productos(), [])
 
     def test_stock_cero_y_fraccionario_segun_unidad(self):
         filas = [("Agotado", 5, 10, 0, "unidad", ""), ("Café", 8, 16, "250,5", "gramo", "")]

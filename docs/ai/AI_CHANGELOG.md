@@ -2,6 +2,13 @@
 
 Registro de avances hechos por Codex, Copilot, Gemini o ChatGPT.
 
+## 2026-12-16 — Codex — fix/csv-separador-regional
+
+- Issue #231. El CSV general detecta coma o punto y coma por los encabezados,
+  conservando la validación y la revisión de coincidencias del lote.
+- Los números mantienen el formato existente: se admite punto o coma decimal,
+  pero no separadores de miles combinados como `1.234,56`, que se rechazan.
+
 ## 2026-12-16 — Codex — fix/limite-credito
 
 - Issue #210. Las ventas a cuenta corriente verifican el saldo vigente y el
