@@ -2275,34 +2275,20 @@ def _resolver_proveedor_gasto(data: dict) -> dict | None:
             return data
         if not _limit_allows("proveedores"):
             return None
-        db.add_proveedor({"nombre": nuevo_nombre})
         data["proveedor"] = nuevo_nombre
         return data
 
     if proveedor_id:
-        proveedor = db.get_proveedor(int(proveedor_id))
+        try:
+            proveedor = db.get_proveedor(int(proveedor_id))
+        except ValueError:
+            raise db.GastoInvalido("proveedor_id", "Seleccioná un proveedor válido.") from None
         data["proveedor"] = proveedor["nombre"] if proveedor else ""
         return data
 
     if nuevo_nombre:
         data["proveedor"] = nuevo_nombre
     return data
-
-
-def _validar_gasto_efectivo_contra_caja(data: dict) -> bool:
-    medio_pago = str(data.get("medio_pago", "") or "").strip().lower()
-    if medio_pago != "efectivo":
-        return True
-    caja_actual = _caja_abierta()
-    if not caja_actual:
-        flash("No podés registrar gastos con efectivo porque no hay una caja abierta.", "warning")
-        return False
-    fecha_gasto = str(data.get("fecha", "") or "").strip()
-    fecha_caja = str(caja_actual["fecha_apertura"] or "")[:10]
-    if fecha_gasto != fecha_caja:
-        flash("No podés registrar gastos con efectivo fuera de la caja abierta actual.", "warning")
-        return False
-    return True
 
 
 _backup_lock = threading.Lock()
@@ -4777,58 +4763,33 @@ def gastos():
 @vendedor_forbidden
 def gasto_nuevo():
     if request.method == "POST":
-        data = _resolver_proveedor_gasto(request.form.to_dict())
-        if not data:
-            return render_template(
-                "gasto_form.html",
-                gasto=None,
-                categorias_gastos=db.get_gasto_categorias(),
-                clasificaciones_gastos=db.get_gasto_clasificaciones(),
-                proveedores=db.get_proveedores(),
-                accion="Nuevo",
-                hoy=datetime.now().strftime("%Y-%m-%d"),
-            )
-        if not _validar_gasto_efectivo_contra_caja(data):
-            return render_template(
-                "gasto_form.html",
-                gasto=None,
-                categorias_gastos=db.get_gasto_categorias(),
-                clasificaciones_gastos=db.get_gasto_clasificaciones(),
-                proveedores=db.get_proveedores(),
-                accion="Nuevo",
-                hoy=data.get("fecha") or datetime.now().strftime("%Y-%m-%d"),
-                gasto_form=data,
-            )
+        data = request.form.to_dict()
         try:
-            gasto_id = int(db.add_gasto(data) or 0)
-        except ValueError as exc:
-            flash(str(exc), "warning")
-            return render_template(
-                "gasto_form.html",
-                gasto=None,
-                categorias_gastos=db.get_gasto_categorias(),
-                clasificaciones_gastos=db.get_gasto_clasificaciones(),
-                proveedores=db.get_proveedores(),
-                accion="Nuevo",
-                hoy=data.get("fecha") or datetime.now().strftime("%Y-%m-%d"),
-                gasto_form=data,
-            )
+            db.validar_campos_gasto(data)
+            if _resolver_proveedor_gasto(data) is None:
+                return _render_gasto_form(data)
+            proveedor_nuevo = data["proveedor"] if data.get("proveedor_id") == "__nuevo__" else None
+            usuario = session.get("user", {})
+            db.add_gasto(data, proveedor_nuevo=proveedor_nuevo,
+                         usuario=usuario.get("username", ""), rol=usuario.get("rol", ""))
+        except db.GastoInvalido as exc:
+            return _render_gasto_form(data, errores={exc.campo: str(exc)}), 400
         flash("✅ Gasto registrado.", "success")
-        _auditar_accion(
-            "GASTO_REGISTRADO",
-            "gasto",
-            gasto_id,
-            detalle=f"{data.get('categoria', '') or 'Sin categoria'} · {data.get('descripcion', '') or 'Sin descripcion'} · {float(data.get('monto', 0) or 0):.2f}",
-        )
         return redirect(url_for("gastos"))
+    return _render_gasto_form()
+
+
+def _render_gasto_form(data=None, *, gasto=None, errores=None):
     return render_template(
         "gasto_form.html",
+        gasto=gasto,
         categorias_gastos=db.get_gasto_categorias(),
         clasificaciones_gastos=db.get_gasto_clasificaciones(),
         proveedores=db.get_proveedores(),
-        accion="Nuevo",
-        hoy=datetime.now().strftime("%Y-%m-%d"),
-        gasto_form=None,
+        accion="Editar" if gasto else "Nuevo",
+        hoy=date.today().isoformat(),
+        gasto_form=data,
+        errores=errores or {},
     )
 
 
@@ -4838,6 +4799,15 @@ def gasto_editar(gid):
     gasto = db.get_gasto(gid)
     if not gasto:
         flash("Gasto no encontrado.", "danger")
+        return redirect(url_for("gastos"))
+    if request.method == "POST" and not int(gasto["anulado"] or 0):
+        data = {**dict(gasto), **request.form.to_dict()}
+        try:
+            db.update_gasto(gid, data)
+        except db.GastoInvalido as exc:
+            return _render_gasto_form(data, gasto=gasto, errores={exc.campo: str(exc)}), 400
+        except ValueError as exc:
+            flash(str(exc), "warning")
         return redirect(url_for("gastos"))
     if int(gasto["anulado"] or 0):
         flash("El gasto seleccionado ya está anulado y no se puede editar.", "warning")

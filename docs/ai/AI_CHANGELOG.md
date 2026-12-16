@@ -2,6 +2,15 @@
 
 Registro de avances hechos por Codex, Copilot, Gemini o ChatGPT.
 
+## 2026-12-16 — Codex — fix/gastos-validacion
+
+- Issue #211. El POS de gastos valida montos positivos y finitos y fechas
+  válidas. Los gastos en efectivo requieren la fecha de la caja abierta.
+- El alta confirma el proveedor nuevo, el gasto, el movimiento de caja y la
+  auditoría en una transacción. La anulación también es atómica.
+- Los intentos de edición inválidos muestran el campo rechazado. La corrección
+  de gastos registrados sigue el flujo de anular y volver a cargar.
+
 ## 2026-12-16 — Codex — fix/pos-integridad-carrito
 
 - Issue #202. El POS guarda el borrador por usuario y sesión en un espacio
