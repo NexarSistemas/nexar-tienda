@@ -8,7 +8,7 @@
 ; ════════════════════════════════════════════════════════════
 
 #ifndef AppVersion
-  #define AppVersion "1.37.1"
+  #define AppVersion "1.37.2"
 #endif
 
 #define AppName      "Nexar Comercio"

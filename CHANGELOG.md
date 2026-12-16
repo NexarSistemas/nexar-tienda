@@ -4,6 +4,16 @@ Todos los cambios importantes de este proyecto se documentan en este archivo.
 
 ---
 
+## [1.37.2] - 2026-12-16
+
+### Fixed
+
+- Se protegen los respaldos y la restauración de SQLite, incluidos los cambios confirmados en WAL (#203).
+- Se vinculan las ventas a los turnos de caja y se conserva el arqueo de turnos cerrados (#204).
+- Se validan los descuentos y el efectivo recibido en el POS (#206).
+- La importación CSV detecta duplicados y guarda el lote en una transacción (#207).
+- Se estabilizan las pruebas de activación y del actualizador para Windows y Linux simulados (#220).
+
 ## [1.37.1] - 2026-12-15
 
 ### Fixed

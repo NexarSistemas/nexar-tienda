@@ -2,6 +2,13 @@
 
 Registro de avances hechos por Codex, Copilot, Gemini o ChatGPT.
 
+## 2026-12-16 — Codex — chore/release-v1.37.2
+
+- Se prepara la versión 1.37.2 con las correcciones #203, #204, #206, #207 y #220.
+- En la base `3dea30d5b8247116ad96b47d741fa3cd46536bf4` se aprobaron 626 pruebas generales y 36 focalizadas en Windows, con datos aislados y red externa bloqueada para Python.
+- Pendientes: prueba POS en navegador (Playwright no disponible), validación con `cryptography>=50.0.0,<51` declarada (se utilizó 46.0.7) y validación en Linux nativo.
+- Esta preparación no crea tag, release ni instaladores.
+
 ## 2026-12-16 — Codex — fix/estabilizacion-pruebas
 
 - Issue #220. Las pruebas de activación con respuestas simuladas de SDK y
