@@ -2,6 +2,24 @@
 
 Registro de avances hechos por Codex, Copilot, Gemini o ChatGPT.
 
+## 2026-12-16 — Codex — fix/pos-integridad-carrito
+
+- Issue #202. El POS guarda el borrador por usuario y sesión en un espacio
+  reservado de la tabla config de SQLite. La cookie guarda el identificador
+  del carrito. La estructura de SQLite queda igual.
+- Cada cambio devuelve una revisión nueva. Las pestañas con una revisión
+  anterior deben revisar el carrito antes de editar o cobrar. La transacción de
+  cobro valida la revisión y consume el borrador junto con el ticket, el stock y
+  el movimiento de caja. Si falla, conserva la revisión para reintentar.
+- Cancelar o salir elimina el borrador. Los borradores abandonados vencen siete
+  días después del último cambio y se purgan al guardar otro carrito. Las
+  copias de respaldo excluyen los borradores pendientes. Si una sesión
+  trae un carrito en cookie de la versión anterior, el POS indica que hay
+  que volver a cargar sus productos antes de cobrar.
+- Antes de corregir, Edge reprodujo un ticket de $2.230 desde una pestaña que
+  mostraba $1.250 y conservó 41 de 120 artículos al recargar. La regresión de
+  navegador está en tests/pos_carrito_browser.py.
+
 ## 2026-12-16 — Codex — chore/release-v1.37.2
 
 - Se prepara la versión 1.37.2 con las correcciones #203, #204, #206, #207 y #220.

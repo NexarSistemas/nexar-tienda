@@ -1,5 +1,8 @@
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from uuid import uuid4
 from pathlib import Path
 from unittest.mock import patch
 
@@ -25,20 +28,32 @@ class PosCobrosTests(unittest.TestCase):
         app.register_blueprint(main.main_bp)
         for path, view in (("/punto-venta", main.punto_venta), ("/ticket/<int:vid>", main.ticket)):
             app.add_url_rule(path, view.__name__, view)
-        self.client = app.test_client()
-        with self.client.session_transaction() as session:
-            session["user"] = {"id": 1, "username": "caja-lab", "rol": "admin"}
+        self.app = app
+        self.client = self.nueva_sesion()
+
+    def nueva_sesion(self, user_id=1):
+        client = self.app.test_client()
+        with client.session_transaction() as session:
+            session["user"] = {"id": user_id, "username": "caja-lab", "rol": "admin"}
+            session["pos_cart_id"] = uuid4().hex
+        return client
+
+    def carrito(self, client=None):
+        return (client or self.client).post("/api/carrito/agregar", json={"producto_id": -1}).json
 
     def agregar(self, precio):
         producto = db.add_producto({
             "descripcion": f"Producto ficticio {precio}", "precio_venta": precio,
             "stock_actual": 5, "tipo_unidad": "unidad",
         })
-        response = self.client.post("/api/carrito/agregar", json={"producto_id": producto, "cantidad": 1})
-        self.assertTrue(response.json["ok"])
+        response = self.client.post("/api/carrito/agregar", json={
+            "producto_id": producto, "cantidad": 1, "revision": self.carrito()["revision"],
+        })
+        self.assertTrue(response.json["ok"], response.json)
         return producto
 
     def cobrar(self, **campos):
+        campos.setdefault("cart_revision", self.carrito()["revision"])
         return self.client.post("/venta/finalizar", data=campos)
 
     def estado(self, producto):
@@ -57,8 +72,9 @@ class PosCobrosTests(unittest.TestCase):
         self.assertEqual(response.location, "/punto-venta", despues)
         self.assertEqual(despues, antes)
         self.assertEqual(db.get_config_valor("siguiente_ticket"), ticket)
+        self.assertEqual([item["producto_id"] for item in self.carrito()["carrito"]], [producto])
         with self.client.session_transaction() as session:
-            self.assertEqual([item["producto_id"] for item in session["cart"]], [producto])
+            self.assertNotIn("cart", session)
             self.assertIn(("warning", mensaje), session["_flashes"])
 
     def test_rechaza_descuento_superior_al_subtotal(self):
@@ -121,3 +137,72 @@ class PosCobrosTests(unittest.TestCase):
                     db.crear_venta([{"subtotal": subtotal}], "Mostrador", "Transferencia", 0, "lab")
         self.assertEqual(db.q("SELECT * FROM ventas"), [])
         self.assertEqual(db.q("SELECT * FROM caja_movimientos"), [])
+
+    def test_confirma_en_paralelo_una_sola_venta(self):
+        producto = self.agregar(1250)
+        revision = self.carrito()["revision"]
+        session_cookie = self.client.get_cookie("session").value
+        barrera = Barrier(2)
+
+        def confirmar():
+            cliente = self.app.test_client()
+            cliente.set_cookie("session", session_cookie)
+            barrera.wait(timeout=5)
+            return cliente.post("/venta/finalizar", data={
+                "cart_revision": revision, "efectivo_recibido": "1250",
+            }).location
+
+        with ThreadPoolExecutor(max_workers=2) as grupo:
+            primera = grupo.submit(confirmar)
+            segunda = grupo.submit(confirmar)
+            destinos = sorted([primera.result(timeout=10), segunda.result(timeout=10)])
+
+        self.assertEqual(destinos, ["/punto-venta", "/ticket/1"])
+        self.assertEqual(self.estado(producto)[:3], ([1250], [1250], 4))
+        self.assertEqual(self.carrito()["carrito"], [])
+
+    def test_aisla_sesiones_y_usuarios(self):
+        producto = self.agregar(1250)
+        revision = self.carrito()["revision"]
+        for user_id in (1, 2):
+            client = self.nueva_sesion(user_id)
+            if user_id == 2:
+                with self.client.session_transaction() as original:
+                    cart_id = original["pos_cart_id"]
+                with client.session_transaction() as other:
+                    other["pos_cart_id"] = cart_id
+            self.assertEqual(self.carrito(client)["carrito"], [])
+            response = client.post("/venta/finalizar", data={
+                "cart_revision": revision, "efectivo_recibido": "1250",
+            })
+            self.assertEqual(response.location, "/punto-venta")
+
+        self.assertEqual(self.estado(producto)[:3], ([], [], 5))
+        self.assertEqual(self.carrito()["revision"], revision)
+        self.assertFalse(any(key.startswith(db.POS_CART_PREFIX) for key in db.get_config()))
+
+    def test_revision_ausente_o_vieja_no_afecta_venta_stock_ni_caja(self):
+        producto = self.agregar(1250)
+        revision = self.carrito()["revision"]
+        self.agregar(980)
+        antes = self.estado(producto)
+        ticket = db.get_config_valor("siguiente_ticket")
+        for campos in ({}, {"cart_revision": revision}):
+            response = self.client.post("/venta/finalizar", data={"efectivo_recibido": "3000", **campos})
+            self.assertEqual(response.location, "/punto-venta")
+            self.assertEqual(self.estado(producto), antes)
+            self.assertEqual(db.get_config_valor("siguiente_ticket"), ticket)
+        self.assertEqual(len(self.carrito()["carrito"]), 2)
+
+    def test_si_falla_el_consumo_del_carrito_revierte_la_venta_completa(self):
+        producto = self.agregar(1250)
+        revision = self.carrito()["revision"]
+        antes = self.estado(producto)
+        ticket = db.get_config_valor("siguiente_ticket")
+        with patch.object(main.pos_cart, "clear", side_effect=ValueError("Fallo de prueba")):
+            response = self.cobrar(efectivo_recibido="1250")
+        self.assertEqual(response.location, "/punto-venta")
+        self.assertEqual(self.estado(producto), antes)
+        self.assertEqual(db.get_config_valor("siguiente_ticket"), ticket)
+        self.assertEqual(self.carrito()["revision"], revision)
+        self.assertEqual(self.cobrar(efectivo_recibido="1250").location, "/ticket/1")

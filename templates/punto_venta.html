@@ -125,6 +125,7 @@
   <div class="col-lg-5">
     <form id="form-venta" method="POST" action="{{ url_for('venta_finalizar') }}" class="pv-right">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="cart_revision" id="cartRevision">
       <input type="hidden" name="cliente_nombre" id="clienteNombre">
       <input type="hidden" name="medio_pago" id="medioPago" value="Efectivo">
 
@@ -244,6 +245,7 @@ document.addEventListener('DOMContentLoaded', function () {
   const dispVuelto = document.getElementById('dispVuelto');
   const cashPanel = document.getElementById('cashPanel');
   const formVenta = document.getElementById('form-venta');
+  const cartRevision = document.getElementById('cartRevision');
   const btnCobrar = document.getElementById('btnCobrar');
   const cartError = document.getElementById('cartError');
   const cartErrorMessage = document.getElementById('cartErrorMessage');
@@ -281,17 +283,18 @@ document.addEventListener('DOMContentLoaded', function () {
     btnRevisarCarrito.disabled = cartBusy;
   }
 
-  async function requestCart(path, payload, { vaciar = false } = {}) {
+  async function requestCart(path, payload) {
     const response = await fetch(path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrfToken },
-      body: JSON.stringify(payload)
+      body: JSON.stringify({ ...payload, revision: cartRevision.value })
     });
     const data = await response.json();
-    if (!response.ok || data?.ok !== true || (!vaciar && !Array.isArray(data.carrito))) {
+    if (!response.ok || data?.ok !== true || !Array.isArray(data.carrito) || typeof data.revision !== 'string') {
       throw new Error(data?.error || 'La operación no se pudo confirmar.');
     }
-    cart = vaciar ? [] : data.carrito;
+    cart = data.carrito;
+    cartRevision.value = data.revision;
     renderCart();
     updateTotals();
   }
@@ -606,7 +609,7 @@ document.addEventListener('DOMContentLoaded', function () {
     searchDropdown.classList.add('d-none');
     busqueda.focus();
     enqueueCart('Error al vaciar el carrito', async () => {
-      await requestCart('/api/carrito/vaciar', {}, { vaciar: true });
+      await requestCart('/api/carrito/vaciar', {});
       dtoAdicionalInput.value = '0';
       recibidoInput.value = '0';
       updateTotals();

@@ -312,7 +312,7 @@ class PosVariantsTests(unittest.TestCase):
             self._login_admin(client)
             response = client.post(
                 "/api/carrito/agregar",
-                json={"producto_id": producto_id, "variante_id": negro, "cantidad": 2},
+                json={"producto_id": producto_id, "variante_id": negro, "cantidad": 2, "revision": ""},
                 headers={"X-CSRFToken": "test-token"},
             )
 
