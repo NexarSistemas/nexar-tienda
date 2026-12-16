@@ -2632,18 +2632,24 @@ def _backup_schema(conn: sqlite3.Connection) -> dict:
 
 
 def _caja_abierta():
-    return db.q("SELECT * FROM caja WHERE estado=1 ORDER BY id DESC LIMIT 1", fetchone=True)
+    return db.get_caja_abierta()
 
 
 def _caja_movimientos(caja_id):
-    return db.q("SELECT * FROM caja_movimientos WHERE caja_id=? ORDER BY created_at DESC, id DESC", (caja_id,))
+    return db.q(
+        "SELECT * FROM caja_movimientos WHERE caja_id=? AND tipo IS NOT ? ORDER BY created_at DESC, id DESC",
+        (caja_id, db.MOVIMIENTO_VENTA_POS),
+    )
 
 
 def _caja_resumen(caja_row) -> dict:
     if not caja_row:
         return {"ventas": 0, "ingresos": 0, "egresos": 0, "total": 0}
-    fecha = str(caja_row["fecha_apertura"])[:10]
-    ventas = db.q("SELECT COALESCE(SUM(total),0) as total FROM ventas WHERE fecha=? AND medio_pago='Efectivo' AND COALESCE(anulada, 0)=0", (fecha,), fetchone=True)
+    ventas = db.q(
+        """SELECT COALESCE(SUM(monto), 0) AS total FROM caja_movimientos
+        WHERE caja_id=? AND tipo=? AND COALESCE(anulado, 0)=0""",
+        (caja_row["id"], db.MOVIMIENTO_VENTA_POS), fetchone=True,
+    )
     movs = _caja_movimientos(caja_row["id"])
     ingresos = sum(float(m["monto"] or 0) for m in movs if m["tipo"] == "INGRESO" and not int(m["anulado"] or 0))
     egresos = sum(float(m["monto"] or 0) for m in movs if m["tipo"] == "EGRESO" and not int(m["anulado"] or 0))
@@ -4075,7 +4081,8 @@ def venta_finalizar():
     if not cart:
         flash("El carrito esta vacio.", "warning")
         return redirect(url_for("punto_venta"))
-    if not _caja_abierta():
+    caja_actual = _caja_abierta()
+    if not caja_actual:
         flash("Necesitás abrir caja para realizar ventas.", "warning")
         return redirect(url_for("punto_venta"))
     try:
@@ -4099,7 +4106,11 @@ def venta_finalizar():
     temporada_actual = db.get_temporada_actual()
     temporada_nombre = temporada_actual["nombre"] if temporada_actual else ""
     try:
-        venta_id = db.crear_venta(cart, cliente_nombre, medio_pago, float(request.form.get("descuento_adicional", 0) or 0), session["user"]["username"], cliente_id=cliente_id, temporada=temporada_nombre)
+        venta_id = db.crear_venta(
+            cart, cliente_nombre, medio_pago, float(request.form.get("descuento_adicional", 0) or 0),
+            session["user"]["username"], cliente_id=cliente_id, temporada=temporada_nombre,
+            caja_id=caja_actual["id"],
+        )
     except ValueError as exc:
         flash(str(exc), "warning")
         return redirect(url_for("punto_venta"))
@@ -4549,11 +4560,13 @@ def caja_movimiento():
     if not caja_actual:
         flash("No hay una caja abierta para registrar movimientos.", "warning")
         return redirect(url_for("caja"))
-    db.registrar_movimiento_caja_abierta(
-        request.form.get("tipo", "INGRESO"),
-        float(request.form.get("monto", 0) or 0),
-        request.form.get("motivo", ""),
-    )
+    monto = float(request.form.get("monto", 0) or 0)
+    try:
+        db.registrar_movimiento_caja_abierta(
+            request.form.get("tipo", "INGRESO"), monto, request.form.get("motivo", ""),
+        )
+    except ValueError as exc:
+        flash(str(exc), "warning")
     return redirect(url_for("caja"))
 
 

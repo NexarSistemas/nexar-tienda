@@ -4558,7 +4558,10 @@ def get_venta_detalle(vid):
     return q("SELECT * FROM ventas_detalle WHERE venta_id=? ORDER BY id", (vid,))
 
 
-def crear_venta(items, cliente_nombre, medio_pago, descuento_adicional, vendedor, cliente_id=0, temporada='', interes_financiacion=0):
+MOVIMIENTO_VENTA_POS = "VENTA_POS"
+
+
+def crear_venta(items, cliente_nombre, medio_pago, descuento_adicional, vendedor, cliente_id=0, temporada='', interes_financiacion=0, *, caja_id=None):
     """Crea una venta con detalle y descuenta stock en la misma transaccion."""
     from services import inventory
 
@@ -4567,6 +4570,9 @@ def crear_venta(items, cliente_nombre, medio_pago, descuento_adicional, vendedor
         c = conn.cursor()
         numero_ticket = next_ticket()
         c.execute("BEGIN IMMEDIATE")
+        caja = get_caja_abierta(cursor=c)
+        if caja_id is not None and (not caja or caja["id"] != caja_id):
+            raise ValueError("La caja del turno cambió. Revisá la caja abierta antes de volver a cobrar.")
         ahora = datetime.now()
         fecha = ahora.strftime('%Y-%m-%d')
         hora = ahora.strftime('%H:%M:%S')
@@ -4581,6 +4587,12 @@ def crear_venta(items, cliente_nombre, medio_pago, descuento_adicional, vendedor
             (numero_ticket, fecha, hora, cliente_id, cliente_nombre, medio_pago, subtotal, descuento_adicional, total, vendedor, temporada, interes_financiacion)
         )
         venta_id = c.lastrowid
+        if caja:
+            # Los otros medios identifican el turno y registran cero efectivo en el cajón.
+            c.execute(
+                "INSERT INTO caja_movimientos (caja_id, tipo, monto, motivo) VALUES (?, ?, ?, ?)",
+                (caja["id"], MOVIMIENTO_VENTA_POS, total if medio_pago == "Efectivo" else 0, f"Venta #{venta_id}"),
+            )
 
         for item in items:
             producto_id = int(item.get('producto_id', 0) or 0)
@@ -4696,6 +4708,15 @@ def anular_venta(venta_id, motivo='', usuario='', rol=''):
             SET anulada=1, anulada_at=?, anulada_por=?, motivo_anulacion=?
             WHERE id=?""",
             (marca_tiempo, str(usuario or '').strip(), str(motivo or '').strip(), venta_id),
+        )
+        # Una anulación posterior al cierre conserva el arqueo de ese turno.
+        c.execute(
+            """UPDATE caja_movimientos
+            SET anulado=1, anulada_at=?, anulada_por=?, motivo_anulacion=?
+            WHERE tipo=? AND motivo=? AND COALESCE(anulado, 0)=0
+                AND caja_id IN (SELECT id FROM caja WHERE estado=1)""",
+            (marca_tiempo, str(usuario or '').strip(), str(motivo or '').strip(),
+             MOVIMIENTO_VENTA_POS, f"Venta #{venta_id}"),
         )
         conn.commit()
         registrar_auditoria(
@@ -5300,9 +5321,12 @@ def get_caja_dia(fecha):
     return q("SELECT * FROM caja_historial WHERE fecha=?", (fecha,), fetchone=True)
 
 
-def get_caja_abierta():
+def get_caja_abierta(*, cursor=None):
     """Devuelve la caja actualmente abierta o None."""
-    return q("SELECT * FROM caja WHERE estado=1 ORDER BY id DESC LIMIT 1", fetchone=True)
+    sql = "SELECT * FROM caja WHERE estado=1 ORDER BY id DESC LIMIT 1"
+    if cursor is not None:
+        return cursor.execute(sql).fetchone()
+    return q(sql, fetchone=True)
 
 
 def get_caja_movimiento(mid):
@@ -5344,6 +5368,8 @@ def crear_movimiento_caja(caja_id, tipo, monto, motivo, gasto_id=None, movimient
 
 def registrar_movimiento_caja_abierta(tipo, monto, motivo, gasto_id=None, movimiento_origen_id=None):
     """Registra un movimiento solo si hay una caja abierta."""
+    if tipo == MOVIMIENTO_VENTA_POS:
+        raise ValueError("El movimiento de venta se registra al finalizar el cobro.")
     caja = get_caja_abierta()
     if not caja:
         raise ValueError("No hay una caja abierta para registrar movimientos.")
@@ -5362,6 +5388,8 @@ def anular_caja_movimiento(mid, motivo, usuario="", permitir_vinculado_gasto=Fal
     movimiento = get_caja_movimiento(mid)
     if not movimiento:
         raise ValueError("El movimiento de caja indicado no existe.")
+    if movimiento["tipo"] == MOVIMIENTO_VENTA_POS:
+        raise ValueError("Anulá la venta desde Historial de ventas para corregir su movimiento de caja.")
     if int(movimiento["anulado"] or 0):
         raise ValueError("El movimiento seleccionado ya estÃ¡ anulado.")
     if int(movimiento["gasto_id"] or 0) > 0 and not permitir_vinculado_gasto:
