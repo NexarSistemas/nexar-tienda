@@ -2,6 +2,16 @@
 
 Registro de avances hechos por Codex, Copilot, Gemini o ChatGPT.
 
+## 2026-12-16 — Codex — fix/caja-separacion-turnos
+
+- Issue #204. El cobro registra la referencia de venta en un movimiento de la
+  caja abierta, dentro de la misma transacción. Solo Efectivo suma al arqueo.
+- Anular durante el turno revierte su movimiento. Después del cierre, la venta
+  se anula en su historial y se conserva el arqueo del turno cerrado.
+- Las ventas previas sin vínculo quedan en Historial de ventas, fuera del arqueo
+  por turno. Se conserva el saldo real de cada cierre, sin cambios de esquema ni
+  reasignaciones históricas.
+
 ## 2026-12-16 — Codex — fix/respaldos-restauracion-segura
 
 - Issue #203. La API de copia de SQLite incluye los cambios confirmados en
