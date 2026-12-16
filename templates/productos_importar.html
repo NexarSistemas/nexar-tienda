@@ -38,6 +38,18 @@
                         <br>Ruta esperada: <code>{{ template_dir }}/{{ template_filename }}</code>
                         <br>Si elegís Descargas, la plantilla quedará en la carpeta de descargas de tu usuario cuando exista.
                     </div>
+                    {% if revisar_coincidencias %}
+                    <div class="alert alert-warning">
+                        <h6>Revisá las coincidencias</h6>
+                        <p>{{ nuevas }} filas nuevas y {{ coincidencias|length }} con coincidencias. Todavía no se guardó el lote.</p>
+                        <ul>
+                            {% for fila, (tipo, motivo, ids) in coincidencias.items() %}
+                            <li>{{ fila }} · {{ motivo }}</li>
+                            {% endfor %}
+                        </ul>
+                        <p class="mb-0">Volvé a seleccionar el mismo archivo para confirmar qué importar. Si corregís el CSV, usá «Revisar archivo corregido».</p>
+                    </div>
+                    {% endif %}
                     <form method="POST" enctype="multipart/form-data">
                         <div class="mb-3">
                             <label for="archivo_csv" class="form-label">Archivo CSV</label>
@@ -62,10 +74,22 @@
                                 Nexar generará un código tipo <code>NXR00000001</code> solo en las filas que lleguen sin <code>codigo_barras</code>.
                             </div>
                         </div>
-                        <div class="d-flex gap-2">
+                        <div class="d-flex flex-wrap gap-2">
+                            {% if revisar_coincidencias %}
+                            <button type="submit" class="btn btn-primary" name="resolver_coincidencias" value="omitir">
+                                Omitir coincidencias e importar nuevas
+                            </button>
+                            {% if hay_posibles %}
+                            <button type="submit" class="btn btn-outline-primary" name="resolver_coincidencias" value="crear_posibles">
+                                Crear también las coincidencias por nombre
+                            </button>
+                            {% endif %}
+                            <button type="submit" class="btn btn-outline-secondary">Revisar archivo corregido</button>
+                            {% else %}
                             <button type="submit" class="btn btn-primary">
                                 <i class="fas fa-upload me-1"></i> Importar productos
                             </button>
+                            {% endif %}
                             <a href="{{ url_for('productos') }}" class="btn btn-outline-secondary">
                                 Cancelar
                             </a>
