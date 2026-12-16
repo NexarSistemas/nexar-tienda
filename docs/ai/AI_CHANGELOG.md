@@ -2,6 +2,20 @@
 
 Registro de avances hechos por Codex, Copilot, Gemini o ChatGPT.
 
+## 2026-12-16 — Codex — fix/respaldos-restauracion-segura
+
+- Issue #203. La API de copia de SQLite incluye los cambios confirmados en
+  WAL y publica cada respaldo con un nombre único al terminar.
+- Restaurar verifica la integridad y compara tablas, columnas, tipos y claves
+  primarias con la base activa. Se admiten respaldos anteriores con estructura
+  compatible y sus nombres originales.
+- La restauración crea una copia preventiva y escribe mediante una transacción
+  de SQLite sobre la base existente. Si la copia falla antes de confirmar,
+  SQLite revierte la escritura y se conserva la copia preventiva.
+- La retención posterior a una restauración exitosa conserva el origen y el
+  preventivo incluso con límite 1. El bloqueo entre operaciones de respaldo
+  y restauración corresponde al proceso de la aplicación.
+
 ## 2026-12-15 - Codex - fix/carrito-altas-simultaneas
 
 - Issue #199. Serializa altas, bajas y vaciado del carrito por pestaña y
