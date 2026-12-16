@@ -14,6 +14,7 @@ import os
 import hashlib
 import json
 import unicodedata
+from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, date, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -309,6 +310,14 @@ def get_conn():
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
+
+
+@contextmanager
+def write_transaction():
+    """Reserva la escritura antes de leer el estado que se va a modificar."""
+    with closing(get_conn()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        yield conn
 
 
 def q(sql, params=(), fetchall=True, fetchone=False, commit=False):
@@ -1741,9 +1750,12 @@ def _seed_changelog(c):
 
 # â”€â”€â”€ CONFIG â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
+POS_CART_PREFIX = "_pos_cart:"
+
+
 def get_config():
     """Devuelve dict con toda la configuraciÃ³n."""
-    rows = q("SELECT clave, valor FROM config")
+    rows = q("SELECT clave, valor FROM config WHERE clave NOT GLOB ?", (POS_CART_PREFIX + "*",))
     return {r['clave']: r['valor'] for r in rows}
 
 
@@ -1758,6 +1770,8 @@ def get_config_valor(clave: str, default=None):
 
 def set_config_valor(clave: str, valor):
     """Persiste una configuraciÃ³n puntual."""
+    if clave.startswith(POS_CART_PREFIX):
+        return
     q(
         "INSERT OR REPLACE INTO config VALUES (?,?)",
         (clave, "" if valor is None else str(valor)),
@@ -1770,7 +1784,8 @@ def set_config(data: dict):
     conn = get_conn()
     c = conn.cursor()
     for k, v in data.items():
-        c.execute("INSERT OR REPLACE INTO config VALUES (?,?)", (k, v))
+        if not k.startswith(POS_CART_PREFIX):
+            c.execute("INSERT OR REPLACE INTO config VALUES (?,?)", (k, v))
     conn.commit()
     conn.close()
 
@@ -2532,12 +2547,8 @@ def _resolve_codigo_barras_for_save(data, *, exclude_id=None) -> str:
     return codigo_barras
 
 
-def next_ticket():
-    """Devuelve el prÃ³ximo nÃºmero de ticket y lo actualiza en la configuraciÃ³n.
-    Asegura que el nÃºmero de ticket siempre sea mayor que el Ãºltimo registrado en ventas."""
-    conn = get_conn()
-    c = conn.cursor()
-
+def _next_ticket(c):
+    """Reserva el siguiente número en la transacción de la venta."""
     # Obtener el Ãºltimo nÃºmero de ticket de la tabla de ventas
     last_sale_ticket = c.execute("SELECT MAX(numero_ticket) as max FROM ventas").fetchone()['max'] or 0
 
@@ -2549,8 +2560,6 @@ def next_ticket():
 
     # Actualizar la configuraciÃ³n para el siguiente ticket
     c.execute("INSERT OR REPLACE INTO config VALUES ('siguiente_ticket', ?)", (str(next_num + 1),))
-    conn.commit()
-    conn.close()
     return next_num
 
 
@@ -4598,7 +4607,7 @@ def _centavos_venta(valor, campo):
     return int(importe_en_centavos * 100)
 
 
-def crear_venta(items, cliente_nombre, medio_pago, descuento_adicional, vendedor, cliente_id=0, temporada='', interes_financiacion=0, *, caja_id=None, efectivo_recibido=None):
+def crear_venta(items, cliente_nombre, medio_pago, descuento_adicional, vendedor, cliente_id=0, temporada='', interes_financiacion=0, *, caja_id=None, efectivo_recibido=None, conn=None):
     """Crea una venta con detalle y descuenta stock en la misma transaccion."""
     from services import inventory
 
@@ -4621,14 +4630,13 @@ def crear_venta(items, cliente_nombre, medio_pago, descuento_adicional, vendedor
     interes_financiacion = interes_centavos / 100
     total = total_centavos / 100
 
-    conn = get_conn()
-    try:
-        c = conn.cursor()
-        numero_ticket = next_ticket()
-        c.execute("BEGIN IMMEDIATE")
+    # El POS aporta la transacción que validó el carrito y lo consumirá.
+    with (write_transaction() if conn is None else nullcontext(conn)) as venta_conn:
+        c = venta_conn.cursor()
         caja = get_caja_abierta(cursor=c)
         if caja_id is not None and (not caja or caja["id"] != caja_id):
             raise ValueError("La caja del turno cambió. Revisá la caja abierta antes de volver a cobrar.")
+        numero_ticket = _next_ticket(c)
         ahora = datetime.now()
         fecha = ahora.strftime('%Y-%m-%d')
         hora = ahora.strftime('%H:%M:%S')
@@ -4675,13 +4683,7 @@ def crear_venta(items, cliente_nombre, medio_pago, descuento_adicional, vendedor
                  item.get('descuento', 0), item.get('subtotal', 0))
             )
 
-        conn.commit()
         return venta_id
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
 
 
 def delete_venta(venta_id):

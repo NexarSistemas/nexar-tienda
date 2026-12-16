@@ -64,7 +64,7 @@ from services.mercadopago_checkout import (
 from services import pricing_resolver
 from services import product_variants
 from services import attribute_profiles
-from services import inventory
+from services import inventory, pos_cart
 from services import catalog_csv_import
 from services import catalog_csv_export, tiendanube_csv_export
 from services import fiscal
@@ -2238,18 +2238,27 @@ def _validate_provider_invoice_cancel_authorization(form) -> tuple[bool, str]:
     return _validate_sensitive_operation_authorization(form, "anular la factura")
 
 
-def _cart() -> list[dict]:
-    return session.setdefault("cart", [])
+def _pos_cart_key():
+    cart_id = session.get("pos_cart_id")
+    user = session.get("user")
+    if cart_id and user:
+        return pos_cart.key_for(user["id"], cart_id)
+    return None
 
 
-def _save_cart(cart: list[dict]) -> None:
-    session["cart"] = cart
-    session.modified = True
+def _discard_pos_cart():
+    key = _pos_cart_key()
+    if key:
+        with db.write_transaction() as conn:
+            pos_cart.clear(conn, key)
 
 
-def _clear_cart() -> None:
-    session.pop("cart", None)
-    session.modified = True
+def _cart_response(items, revision):
+    return jsonify({"ok": True, "carrito": items, "revision": revision})
+
+
+def _cart_conflict():
+    return jsonify({"ok": False, "error": pos_cart.REVIEW_MESSAGE}), 409
 
 
 def _resolver_proveedor_gasto(data: dict) -> dict | None:
@@ -2710,6 +2719,9 @@ def _snapshot_backup(source: sqlite3.Connection, now: datetime) -> Path:
         with closing(_open_backup_db(staging, mode="rw")) as snapshot:
             _copy_sqlite(source, snapshot)
             snapshot.execute("PRAGMA journal_mode=DELETE")
+            with snapshot:
+                # Un respaldo restaura datos de negocio, sin reactivar ventas pendientes.
+                snapshot.execute("DELETE FROM config WHERE clave GLOB ?", (db.POS_CART_PREFIX + "*",))
         staging.replace(target)
     finally:
         staging.unlink(missing_ok=True)
@@ -2878,6 +2890,9 @@ def login():
         if not user or not int(user["activo"] or 0) or not db.verify_password(password, user["password_hash"]):
             flash("❌ Usuario o contraseña incorrectos.", "danger")
             return render_template("login.html", next=request.form.get("next", ""))
+        _discard_pos_cart()
+        session.pop("cart", None)
+        session["pos_cart_id"] = uuid4().hex
         session["user"] = {"id": user["id"], "username": user["username"], "nombre_completo": user["nombre_completo"] or user["username"], "rol": user["rol"]}
         session["show_welcome"] = True
         DESKTOP_STATE["user_logged_in"] = True
@@ -4071,6 +4086,13 @@ def temporada_eliminar(tid):
 @main_bp.route("/punto-venta")
 @login_required
 def punto_venta():
+    if session.pop("cart", None):
+        flash("El carrito de la versión anterior venció. Volvé a cargar los productos antes de cobrar.", "warning")
+    if not _pos_cart_key():
+        # La sesión previa a la actualización ya tiene CSRF. Dos pestañas que
+        # abran el POS a la vez deben adoptar el mismo identificador.
+        token = session.get("_csrf_token")
+        session["pos_cart_id"] = hashlib.sha256(token.encode()).hexdigest() if token else uuid4().hex
     return render_template(
         "punto_venta.html",
         clientes=db.get_clientes(),
@@ -4109,9 +4131,20 @@ def api_carrito_agregar():
     pid = int(payload.get("producto_id", -1) or -1)
     variant_id_raw = payload.get("variante_id")
     variant_id = int(variant_id_raw) if variant_id_raw not in (None, "", 0, "0") else None
-    cart = _cart()
+    key = _pos_cart_key()
+    if not key:
+        return _cart_conflict()
     if pid < 0:
-        return jsonify({"ok": True, "carrito": cart})
+        with closing(db.get_conn()) as conn:
+            return _cart_response(*pos_cart.load(conn, key))
+    with db.write_transaction() as conn:
+        cart, revision = pos_cart.load(conn, key)
+        if payload.get("revision") != revision:
+            return _cart_conflict()
+        return _agregar_al_carrito(conn, key, cart, pid, variant_id, payload)
+
+
+def _agregar_al_carrito(conn, key, cart, pid, variant_id, payload):
     producto = db.get_producto(pid)
     item_vendible = db.get_sellable_item_pos(pid, variant_id)
     if not producto or not item_vendible:
@@ -4152,8 +4185,7 @@ def api_carrito_agregar():
             "descuento": 0,
             "subtotal": round(cantidad * precio, 2),
         })
-    _save_cart(cart)
-    return jsonify({"ok": True, "carrito": cart})
+    return _cart_response(cart, pos_cart.save(conn, key, cart))
 
 
 @main_bp.route("/api/carrito/quitar/<int:pid>", methods=["POST"])
@@ -4162,70 +4194,94 @@ def api_carrito_quitar(pid):
     payload = request.get_json(silent=True) or {}
     variant_id_raw = payload.get("variante_id")
     variant_id = int(variant_id_raw) if variant_id_raw not in (None, "", 0, "0") else None
-    cart = [
-        i for i in _cart()
-        if not (int(i["producto_id"]) == pid and i.get("variante_id") == variant_id)
-    ]
-    _save_cart(cart)
-    return jsonify({"ok": True, "carrito": cart})
+    key = _pos_cart_key()
+    if not key:
+        return _cart_conflict()
+    with db.write_transaction() as conn:
+        cart, revision = pos_cart.load(conn, key)
+        if payload.get("revision") != revision:
+            return _cart_conflict()
+        remaining = [
+            item for item in cart
+            if not (int(item["producto_id"]) == pid and item.get("variante_id") == variant_id)
+        ]
+        if len(remaining) != len(cart):
+            revision = pos_cart.save(conn, key, remaining)
+        return _cart_response(remaining, revision)
 
 
 @main_bp.route("/api/carrito/vaciar", methods=["POST"])
 @login_required
 def api_carrito_vaciar():
-    _clear_cart()
-    return jsonify({"ok": True})
+    payload = request.get_json(silent=True) or {}
+    key = _pos_cart_key()
+    if not key:
+        return _cart_conflict()
+    with db.write_transaction() as conn:
+        _, revision = pos_cart.load(conn, key)
+        if payload.get("revision") != revision:
+            return _cart_conflict()
+        pos_cart.clear(conn, key)
+        return _cart_response([], "")
 
 
 @main_bp.route("/venta/finalizar", methods=["POST"])
 @login_required
 def venta_finalizar():
-    cart = _cart()
-    if not cart:
-        flash("El carrito esta vacio.", "warning")
-        return redirect(url_for("punto_venta"))
-    caja_actual = _caja_abierta()
-    if not caja_actual:
-        flash("Necesitás abrir caja para realizar ventas.", "warning")
-        return redirect(url_for("punto_venta"))
+    key = _pos_cart_key()
     try:
-        for item in cart:
-            producto = db.get_producto(int(item.get("producto_id", 0) or 0))
-            if not producto:
-                raise ValueError("Hay un producto del carrito que ya no existe.")
-            db.validar_cantidad_producto(producto, item.get("cantidad", 0), campo="cantidad")
-    except ValueError as exc:
-        flash(str(exc), "warning")
-        return redirect(url_for("punto_venta"))
-    cliente_id = int(request.form.get("cliente_id", 0) or 0)
-    cliente_nombre = request.form.get("cliente_nombre", "") or "Mostrador"
-    medio_pago = request.form.get("medio_pago", "Efectivo")
-    if medio_pago == "Cuenta Corriente" and cliente_id <= 0:
-        flash("Para vender en cuenta corriente tenes que seleccionar un cliente.", "warning")
-        return redirect(url_for("punto_venta"))
-    if cliente_id:
-        cliente = db.get_cliente(cliente_id)
-        cliente_nombre = cliente["nombre"] if cliente else cliente_nombre
-    temporada_actual = db.get_temporada_actual()
-    temporada_nombre = temporada_actual["nombre"] if temporada_actual else ""
-    try:
-        venta_id = db.crear_venta(
-            cart, cliente_nombre, medio_pago, request.form.get("descuento_adicional") or 0,
-            session["user"]["username"], cliente_id=cliente_id, temporada=temporada_nombre,
-            caja_id=caja_actual["id"], efectivo_recibido=request.form.get("efectivo_recibido") or 0,
-        )
+        if not key:
+            raise ValueError(pos_cart.REVIEW_MESSAGE)
+        caja_actual = _caja_abierta()
+        with db.write_transaction() as conn:
+            cart, revision = pos_cart.load(conn, key)
+            if request.form.get("cart_revision") != revision:
+                raise ValueError(pos_cart.REVIEW_MESSAGE)
+            venta_id = _registrar_venta_pos(conn, cart, caja_actual)
+            pos_cart.clear(conn, key)
     except ValueError as exc:
         flash(str(exc), "warning")
         return redirect(url_for("punto_venta"))
     db.reconciliar_cc_clientes_desde_ventas()
     venta = db.q("SELECT numero_ticket, total, cliente_nombre, medio_pago FROM ventas WHERE id=?", (venta_id,), fetchone=True)
-    _auditar_accion("VENTA_REGISTRADA", "venta", venta_id, detalle=f"Ticket #{venta['numero_ticket'] if venta else venta_id} · Cliente: {(venta['cliente_nombre'] if venta else cliente_nombre) or 'Mostrador'} · Medio: {(venta['medio_pago'] if venta else medio_pago) or medio_pago} · Total: {float((venta['total'] if venta else 0) or 0):.2f}")
-    _clear_cart()
+    if venta:
+        _auditar_accion(
+            "VENTA_REGISTRADA", "venta", venta_id,
+            detalle=f"Ticket #{venta['numero_ticket']} · Cliente: {venta['cliente_nombre'] or 'Mostrador'}"
+                    f" · Medio: {venta['medio_pago']} · Total: {float(venta['total'] or 0):.2f}",
+        )
     flash(
         f"Ticket generado correctamente. Si no se abrió automáticamente, abrilo desde: {url_for('ticket', vid=venta_id)}",
         "success",
     )
     return redirect(url_for("ticket", vid=venta_id))
+
+
+def _registrar_venta_pos(conn, cart, caja_actual):
+    if not cart:
+        raise ValueError("El carrito está vacío.")
+    if not caja_actual:
+        raise ValueError("Necesitás abrir caja para realizar ventas.")
+    for item in cart:
+        producto = db.get_producto(int(item.get("producto_id", 0) or 0))
+        if not producto:
+            raise ValueError("Hay un producto del carrito que ya no existe.")
+        db.validar_cantidad_producto(producto, item.get("cantidad", 0), campo="cantidad")
+    cliente_id = int(request.form.get("cliente_id", 0) or 0)
+    cliente_nombre = request.form.get("cliente_nombre", "") or "Mostrador"
+    medio_pago = request.form.get("medio_pago", "Efectivo")
+    if medio_pago == "Cuenta Corriente" and cliente_id <= 0:
+        raise ValueError("Para vender en cuenta corriente tenes que seleccionar un cliente.")
+    if cliente_id:
+        cliente = db.get_cliente(cliente_id)
+        cliente_nombre = cliente["nombre"] if cliente else cliente_nombre
+    temporada_actual = db.get_temporada_actual()
+    temporada_nombre = temporada_actual["nombre"] if temporada_actual else ""
+    return db.crear_venta(
+        cart, cliente_nombre, medio_pago, request.form.get("descuento_adicional") or 0,
+        session["user"]["username"], cliente_id=cliente_id, temporada=temporada_nombre,
+        conn=conn, caja_id=caja_actual["id"], efectivo_recibido=request.form.get("efectivo_recibido") or 0,
+    )
 
 
 @main_bp.route("/ticket/<int:vid>")
@@ -6985,6 +7041,7 @@ def logout():
             int(session.get("user", {}).get("id") or 0),
             detalle=f"Cierre de sesion de {session.get('user', {}).get('username', '')}",
         )
+    _discard_pos_cart()
     session.clear()
     DESKTOP_STATE["user_logged_in"] = False
     return redirect(url_for("login"))
@@ -7011,6 +7068,7 @@ def desktop_close_warning():
 @main_bp.route("/salida-protegida/cerrar-app")
 @login_required
 def salida_protegida_cerrar_app():
+    _discard_pos_cart()
     session.clear()
     DESKTOP_STATE["user_logged_in"] = False
     return render_template(
@@ -7024,6 +7082,7 @@ def salida_protegida_cerrar_app():
 
 @main_bp.route("/apagar-rapido", methods=["POST"])
 def apagar_rapido():
+    _discard_pos_cart()
     session.clear()
     DESKTOP_STATE["user_logged_in"] = False
     return render_template("apagado.html")
@@ -7032,6 +7091,7 @@ def apagar_rapido():
 @main_bp.route("/apagar", methods=["POST"])
 @admin_required
 def apagar_sistema():
+    _discard_pos_cart()
     session.clear()
     DESKTOP_STATE["user_logged_in"] = False
     return render_template("apagado.html")

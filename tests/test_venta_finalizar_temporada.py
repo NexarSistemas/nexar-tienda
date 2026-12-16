@@ -7,6 +7,8 @@ from pathlib import Path
 
 from flask import session
 
+from services import pos_cart
+
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -89,11 +91,15 @@ class VentaFinalizarTemporadaTests(unittest.TestCase):
         }
 
     def test_venta_finalizar_guarda_temporada_activa_sqlite_row(self):
+        cart_id = "temporada-test"
+        with self.database.write_transaction() as conn:
+            revision = pos_cart.save(conn, pos_cart.key_for(self.user_id, cart_id), [self._cart_item()])
         with self.app.test_request_context(
             "/venta/finalizar",
             method="POST",
             data={
                 "cliente_id": "0",
+                "cart_revision": revision,
                 "cliente_nombre": "Mostrador",
                 "medio_pago": "Efectivo",
                 "descuento_adicional": "0",
@@ -106,7 +112,7 @@ class VentaFinalizarTemporadaTests(unittest.TestCase):
                 "username": "admin",
                 "nombre_completo": "Administrador Test",
             }
-            session["cart"] = [self._cart_item()]
+            session["pos_cart_id"] = cart_id
 
             response = self.routes_main.venta_finalizar()
 

@@ -1,6 +1,8 @@
 """Regresión del POS con Playwright y Edge. Ejecutar: python tests/pos_carrito_browser.py."""
 import os
 from pathlib import Path
+from random import Random
+from string import ascii_letters
 import socket
 import sys
 from tempfile import TemporaryDirectory
@@ -83,17 +85,17 @@ def run_pos():
             page.route("**/api/carrito/agregar", route_add)
             expect(checkout).to_be_enabled()
 
-            def add(term, quantity, *, name=False):
-                search = page.locator("#busqueda")
+            def add(term, quantity, *, name=False, tab=page):
+                search = tab.locator("#busqueda")
                 search.fill(term)
                 if name:
-                    page.locator(".search-result").filter(has_text=term).click()
+                    tab.locator(".search-result").filter(has_text=term).click()
                 else:
                     search.press("Enter")
                 expect(search).to_have_value("")
-                expect(page.locator("#prodSuggestion")).to_be_visible()
-                page.locator("#cantInput").fill(str(quantity))
-                page.locator("#btn-confirmar-item").click()
+                expect(tab.locator("#prodSuggestion")).to_be_visible()
+                tab.locator("#cantInput").fill(str(quantity))
+                tab.locator("#btn-confirmar-item").click()
 
             def pending():
                 assert len(held) == 1, "Se enviaron altas simultáneas antes de liberar la primera"
@@ -202,7 +204,8 @@ def run_pos():
                 {"descuento_adicional": "25", "efectivo_recibido": "100", "total": "100"},
             ):
                 response = page.request.post(base + "/venta/finalizar", form={
-                    "csrf_token": csrf, "medio_pago": "Efectivo", **campos,
+                    "csrf_token": csrf, "medio_pago": "Efectivo",
+                    "cart_revision": page.locator("#cartRevision").input_value(), **campos,
                 }, max_redirects=0)
                 assert response.status == 302
                 assert response.headers["location"] == "/punto-venta"
@@ -246,6 +249,84 @@ def run_pos():
             expect(rows).to_have_count(0)
             page.reload()
             expect(checkout).to_be_enabled()
+            expect(rows).to_have_count(0)
+            def agregar_desde_navegador(tab, producto_id):
+                return tab.evaluate("""async (productoId) => {
+                    const response = await fetch('/api/carrito/agregar', {
+                        method: 'POST',
+                        headers: {'Content-Type': 'application/json',
+                            'X-CSRFToken': document.querySelector('[name=csrf_token]').value},
+                        body: JSON.stringify({producto_id: productoId, cantidad: 1,
+                            revision: document.querySelector('#cartRevision').value})
+                    });
+                    if (!response.ok) throw new Error(await response.text());
+                    const data = await response.json();
+                    document.querySelector('#cartRevision').value = data.revision;
+                    return data.carrito.length;
+                }""", producto_id)
+
+            rng = Random(202)
+            for index in range(120):
+                texto = "".join(rng.choices(ascii_letters, k=64))
+                pid = product(f"Producto ficticio {index:03} {texto}", f"20201{index:04}", 10 + index)
+                assert agregar_desde_navegador(page, pid) == index + 1
+            page.reload()
+            expect(checkout).to_be_enabled()
+            expect(rows).to_have_count(120)
+            expect(rows.last).to_contain_text("Producto ficticio 119")
+            session_cookie = next(cookie for cookie in ctx.cookies() if cookie["name"] == "session")
+            assert len(session_cookie["value"]) < 1024
+            page.evaluate("window.Swal = {fire: async () => ({isConfirmed: true})}")
+            page.locator("#btnCancelarVenta").click()
+            expect(rows).to_have_count(0)
+
+            # B cambia cantidad, agrega, quita y cancela. A pide cobrar en
+            # cada estado anterior con efectivo suficiente para ambos totales.
+            pid_a = product("Control 1250", "202000001", 1250)
+            pid_b = product("Control 980", "202000002", 980)
+            agregar_desde_navegador(page, pid_a)
+            page.reload()
+            expect(page.locator("#dispSubtotal")).to_have_text("$1.250,00")
+            other = ctx.new_page()
+            other.goto(base + "/punto-venta")
+            expect(other.locator("#dispSubtotal")).to_have_text("$1.250,00")
+
+            def estado():
+                return (
+                    db.q("SELECT COUNT(*) FROM ventas", fetchone=True)[0],
+                    db.q("SELECT COUNT(*) FROM caja_movimientos", fetchone=True)[0],
+                    [db.q("SELECT stock_actual FROM stock WHERE producto_id=?", (pid,), fetchone=True)[0]
+                     for pid in (pid_a, pid_b)],
+                )
+
+            def impedir_cobro():
+                antes = estado()
+                page.locator("#recibidoInput").fill("5000")
+                with page.expect_response(lambda response: response.url.endswith("/venta/finalizar")) as cobro:
+                    checkout.click()
+                assert cobro.value.headers["location"] == "/punto-venta"
+                expect(page.get_by_text("El carrito cambió.", exact=False)).to_be_visible()
+                assert estado() == antes
+
+            add("202000002", 1, tab=other)
+            expect(other.locator("#dispSubtotal")).to_have_text("$2.230,00")
+            expect(page.locator("#dispSubtotal")).to_have_text("$1.250,00")
+            impedir_cobro()
+            expect(page.locator("#dispSubtotal")).to_have_text("$2.230,00")
+            add("202000002", 1, tab=other)
+            expect(other.locator("#dispSubtotal")).to_have_text("$3.210,00")
+            impedir_cobro()
+            expect(page.locator("#dispSubtotal")).to_have_text("$3.210,00")
+            other.reload()
+            expect(other.locator("#dispSubtotal")).to_have_text("$3.210,00")
+            other.locator("#cartBody .item-row").filter(has_text="Control 980").locator(".btn-remove").click()
+            expect(other.locator("#dispSubtotal")).to_have_text("$1.250,00")
+            impedir_cobro()
+            expect(page.locator("#dispSubtotal")).to_have_text("$1.250,00")
+            other.evaluate("window.Swal = {fire: async () => ({isConfirmed: true})}")
+            other.locator("#btnCancelarVenta").click()
+            expect(other.locator("#cartBody .item-row")).to_have_count(0)
+            impedir_cobro()
             expect(rows).to_have_count(0)
             browser.close()
     finally:

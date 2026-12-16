@@ -80,6 +80,16 @@ class RespaldosTests(unittest.TestCase):
         self.assertEqual(self.stored_value(first), "original")
         self.assertEqual(self.stored_value(second), "modificado")
 
+    def test_respaldo_excluye_borradores_pos(self):
+        key = main.pos_cart.key_for(1, "prueba")
+        with db.write_transaction() as conn:
+            main.pos_cart.save(conn, key, [{"producto_id": 1}])
+        source = main._make_backup()
+        self.assertIsNotNone(db.q("SELECT valor FROM config WHERE clave=?", (key,), fetchone=True))
+        self.assertEqual(self.stored_value(source), "original")
+        self.assertEqual(self.restore(source).status_code, 302)
+        self.assertIsNone(db.q("SELECT valor FROM config WHERE clave=?", (key,), fetchone=True))
+
     def test_restauracion_del_mismo_minuto(self):
         source = main._make_backup()
         original_bytes = source.read_bytes()
