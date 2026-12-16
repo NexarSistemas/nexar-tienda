@@ -12,6 +12,7 @@ Basado en Nexar AlmacÃ©n, adaptado para tienda de regalos:
 import sqlite3
 import os
 import hashlib
+import math
 import json
 import unicodedata
 from contextlib import closing, contextmanager, nullcontext
@@ -320,7 +321,7 @@ def write_transaction():
         yield conn
 
 
-def q(sql, params=(), fetchall=True, fetchone=False, commit=False):
+def q(sql, params=(), fetchall=True, fetchone=False, commit=False, *, conn=None):
     """
     FunciÃ³n Ãºnica para ejecutar consultas SQL.
 
@@ -329,19 +330,17 @@ def q(sql, params=(), fetchall=True, fetchone=False, commit=False):
         q("SELECT * FROM productos WHERE id=?", (1,), fetchone=True)
         q("INSERT INTO ...", (...,), commit=True)  â†’ devuelve lastrowid
     """
-    conn = get_conn()
-    try:
-        c = conn.cursor()
-        c.execute(sql, params)
+    with (closing(get_conn()) if conn is None else nullcontext(conn)) as connection:
+        c = connection.execute(sql, params)
         if commit:
-            conn.commit()
+            if conn is None:
+                connection.commit()
             return c.lastrowid
         if fetchone:
             return c.fetchone()
         if fetchall:
             return c.fetchall()
-    finally:
-        conn.close()
+
 
 
 def qm(statements):
@@ -655,7 +654,7 @@ def _init_arca_tables(c) -> None:
     )
 
 
-def registrar_auditoria(accion, entidad, entidad_id=0, detalle='', motivo='', usuario='', rol=''):
+def registrar_auditoria(accion, entidad, entidad_id=0, detalle='', motivo='', usuario='', rol='', *, conn=None):
     """Registra una accion critica en la bitacora de auditoria."""
     marca_tiempo = datetime.now().replace(microsecond=0).strftime("%Y-%m-%d %H:%M:%S")
     return q(
@@ -672,7 +671,7 @@ def registrar_auditoria(accion, entidad, entidad_id=0, detalle='', motivo='', us
             str(detalle or '').strip(),
             str(motivo or '').strip(),
         ),
-        commit=True,
+        commit=True, conn=conn,
     )
 
 
@@ -4063,22 +4062,19 @@ def get_proveedor(pid):
     return q("SELECT * FROM proveedores WHERE id=?", (pid,), fetchone=True)
 
 
-def add_proveedor(data):
+def add_proveedor(data, *, conn=None):
     """Agrega un nuevo proveedor."""
-    conn = get_conn()
-    c = conn.cursor()
-    n = c.execute("SELECT COUNT(*)+1 as n FROM proveedores").fetchone()['n']
-    codigo = f"PROV-{n:03d}"
-    c.execute(
-        """INSERT INTO proveedores (codigo,nombre,cuit,telefono,email,dias_credito)
-        VALUES (?,?,?,?,?,?)""",
-        (codigo, data['nombre'], data.get('cuit', ''), data.get('telefono', ''),
-         data.get('email', ''), int(data.get('dias_credito', 30)))
-    )
-    proveedor_id = c.lastrowid
-    conn.commit()
-    conn.close()
-    return proveedor_id
+    with (write_transaction() if conn is None else nullcontext(conn)) as connection:
+        c = connection.cursor()
+        n = c.execute("SELECT COUNT(*)+1 as n FROM proveedores").fetchone()['n']
+        codigo = f"PROV-{n:03d}"
+        c.execute(
+            """INSERT INTO proveedores (codigo,nombre,cuit,telefono,email,dias_credito)
+            VALUES (?,?,?,?,?,?)""",
+            (codigo, data['nombre'], data.get('cuit', ''), data.get('telefono', ''),
+             data.get('email', ''), int(data.get('dias_credito', 30)))
+        )
+        return c.lastrowid
 
 
 def update_proveedor(pid, data):
@@ -5396,7 +5392,7 @@ def get_caja_movimiento(mid):
     )
 
 
-def get_caja_movimiento_activo_por_gasto(gasto_id):
+def get_caja_movimiento_activo_por_gasto(gasto_id, *, conn=None):
     """Devuelve el ultimo movimiento activo asociado a un gasto."""
     return q(
         """SELECT cm.*, c.estado as caja_estado, c.fecha_apertura, c.fecha_cierre
@@ -5405,11 +5401,11 @@ def get_caja_movimiento_activo_por_gasto(gasto_id):
         WHERE cm.gasto_id=? AND COALESCE(cm.anulado, 0)=0
         ORDER BY cm.id DESC LIMIT 1""",
         (gasto_id,),
-        fetchone=True,
+        fetchone=True, conn=conn,
     )
 
 
-def crear_movimiento_caja(caja_id, tipo, monto, motivo, gasto_id=None, movimiento_origen_id=None):
+def crear_movimiento_caja(caja_id, tipo, monto, motivo, gasto_id=None, movimiento_origen_id=None, *, conn=None):
     """Crea un movimiento de caja inmutable."""
     return q(
         """INSERT INTO caja_movimientos
@@ -5417,7 +5413,7 @@ def crear_movimiento_caja(caja_id, tipo, monto, motivo, gasto_id=None, movimient
         VALUES (?,?,?,?,?,?)""",
         (caja_id, tipo, float(monto or 0), motivo, gasto_id, movimiento_origen_id),
         fetchall=False,
-        commit=True,
+        commit=True, conn=conn,
     )
 
 
@@ -5455,14 +5451,18 @@ def anular_caja_movimiento(mid, motivo, usuario="", permitir_vinculado_gasto=Fal
     if not motivo_limpio:
         raise ValueError("El motivo de anulación es obligatorio.")
     marca_tiempo = datetime.now().replace(second=0, microsecond=0).strftime("%Y-%m-%d %H:%M:%S")
+    _marcar_movimiento_anulado(mid, motivo_limpio, usuario, marca_tiempo)
+    return get_caja_movimiento(mid)
+
+
+def _marcar_movimiento_anulado(mid, motivo_limpio, usuario, marca_tiempo, *, conn=None):
     q(
         """UPDATE caja_movimientos
         SET anulado=1, anulada_at=?, anulada_por=?, motivo_anulacion=?
         WHERE id=?""",
         (marca_tiempo, str(usuario or "").strip(), motivo_limpio, mid),
-        commit=True,
+        commit=True, conn=conn,
     )
-    return get_caja_movimiento(mid)
 
 
 def validar_operacion_gasto_caja(gid, nuevo_data=None, deleting=False):
@@ -5492,76 +5492,6 @@ def validar_operacion_gasto_caja(gid, nuevo_data=None, deleting=False):
             continue
         if actual != nuevo:
             raise ValueError("No podÃ©s modificar este gasto porque impacta una caja cerrada.")
-
-
-def sync_gasto_caja_movimiento(gasto_id):
-    """Sincroniza el gasto con caja si fue pagado en efectivo durante la caja abierta."""
-    gasto = q("SELECT * FROM gastos WHERE id=?", (gasto_id,), fetchone=True)
-    movimiento = get_caja_movimiento_activo_por_gasto(gasto_id)
-
-    if not gasto:
-        if movimiento:
-            anular_caja_movimiento(
-                movimiento["id"],
-                "AnulaciÃ³n automÃ¡tica por eliminaciÃ³n del gasto asociado.",
-                usuario="sistema",
-                permitir_vinculado_gasto=True,
-            )
-        return
-
-    if int(gasto["anulado"] or 0):
-        if movimiento:
-            anular_caja_movimiento(
-                movimiento["id"],
-                "Anulación automática por anulación del gasto asociado.",
-                usuario="sistema",
-                permitir_vinculado_gasto=True,
-            )
-        return
-
-    caja = get_caja_abierta()
-    fecha_caja = str(caja["fecha_apertura"])[:10] if caja else ""
-    medio_pago = str(gasto["medio_pago"] or "").strip().lower()
-    aplica_caja = bool(caja and medio_pago == "efectivo" and str(gasto["fecha"] or "") == fecha_caja)
-    motivo = f"Gasto #{gasto_id}: {gasto['descripcion'] or gasto['categoria'] or 'Gasto operativo'}"
-    monto = float(gasto["monto"] or 0)
-    movimiento_original_id = None
-
-    if aplica_caja:
-        reemplazar = bool(
-            movimiento
-            and (
-                int(movimiento["caja_id"] or 0) != int(caja["id"] or 0)
-                or str(movimiento["tipo"] or "").strip().upper() != "EGRESO"
-                or float(movimiento["monto"] or 0) != monto
-                or str(movimiento["motivo"] or "").strip() != motivo
-            )
-        )
-        if reemplazar:
-            movimiento_original_id = int(movimiento["id"] or 0)
-            anular_caja_movimiento(
-                movimiento["id"],
-                "AnulaciÃ³n automÃ¡tica por actualizaciÃ³n del gasto asociado.",
-                usuario="sistema",
-                permitir_vinculado_gasto=True,
-            )
-            movimiento = None
-        if not movimiento:
-            crear_movimiento_caja(
-                caja["id"],
-                "EGRESO",
-                monto,
-                motivo,
-                gasto_id=gasto_id,
-                movimiento_origen_id=movimiento_original_id,
-            )
-    elif movimiento:
-        anular_caja_movimiento(
-            movimiento["id"],
-            "AnulaciÃ³n automÃ¡tica porque el gasto dejÃ³ de impactar caja.",
-            usuario="sistema",
-            permitir_vinculado_gasto=True,
-        )
 
 
 def init_caja_dia(fecha):
@@ -5625,44 +5555,85 @@ def _gastos_activos_cond(alias=''):
     return f"COALESCE({prefijo}anulado, 0)=0"
 
 
-def validar_gasto_efectivo_contra_caja(data):
-    """Bloquea gastos en efectivo fuera de una caja abierta valida."""
-    medio_pago = str(data.get('medio_pago', '') or '').strip().lower()
-    if medio_pago != 'efectivo':
-        return
-    caja = get_caja_abierta()
+class GastoInvalido(ValueError):
+    def __init__(self, campo, mensaje):
+        super().__init__(mensaje)
+        self.campo = campo
+
+
+def validar_campos_gasto(data):
+    try:
+        monto = float(data.get("monto"))
+    except (ValueError, TypeError, OverflowError):
+        monto = 0
+    if not math.isfinite(monto) or monto <= 0:
+        raise GastoInvalido("monto", "Ingresá un importe numérico, finito y mayor que cero.")
+    try:
+        fecha = date.fromisoformat(str(data.get("fecha", ""))).isoformat()
+    except ValueError:
+        raise GastoInvalido("fecha", "Ingresá una fecha válida.") from None
+    return monto, fecha
+
+
+def validar_gasto_efectivo_contra_caja(data, *, cursor=None):
+    medio = str(data.get("medio_pago", "Efectivo") or "").strip().lower()
+    if medio != "efectivo":
+        return None
+    caja = get_caja_abierta(cursor=cursor)
     if not caja:
-        raise ValueError("No podÃ©s registrar gastos con efectivo porque no hay una caja abierta.")
-    fecha_gasto = str(data.get('fecha', '') or '').strip()
-    fecha_caja = str(caja['fecha_apertura'] or '')[:10]
-    if fecha_gasto != fecha_caja:
-        raise ValueError("No podÃ©s registrar gastos con efectivo fuera de la caja abierta actual.")
+        raise GastoInvalido("medio_pago", "No podés registrar gastos con efectivo porque no hay una caja abierta.")
+    if data["fecha"] != str(caja["fecha_apertura"] or "")[:10]:
+        raise GastoInvalido("fecha", "La fecha debe corresponder a la caja abierta actual.")
+    return caja
 
 
-def add_gasto(data):
-    """Agrega un gasto."""
-    validar_gasto_efectivo_contra_caja(data)
-    categoria = data.get('categoria', '')
-    necesario = normalizar_tipo_gasto(data.get('necesario'))
-    if 'necesario' not in data:
+def add_gasto(data, *, proveedor_nuevo=None, usuario=None, rol=''):
+    monto, fecha = validar_campos_gasto({"fecha": date.today().isoformat(), **data})
+    medio_pago = data.get("medio_pago", "Efectivo")
+    categoria = data.get("categoria", "")
+    necesario = normalizar_tipo_gasto(data.get("necesario"))
+    if "necesario" not in data:
         necesario = get_tipo_gasto_categoria(categoria)
-    clasificacion = normalizar_clasificacion_gasto(data.get('clasificacion'), categoria)
-    gasto_id = q(
-        """INSERT INTO gastos
-        (fecha,tipo,categoria,clasificacion,descripcion,monto,iva_incluido,medio_pago,proveedor,necesario,comprobante,observaciones)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
-        (data.get('fecha', datetime.now().strftime('%Y-%m-%d')), data.get('tipo', 'Gasto'),
-         categoria, clasificacion, data.get('descripcion', ''), float(data.get('monto', 0)),
-         int(data.get('iva_incluido', 1)), data.get('medio_pago', 'Efectivo'), data.get('proveedor', ''),
-         necesario, data.get('comprobante', ''), data.get('observaciones', '')),
-        fetchall=False, commit=True
-    )
-    sync_gasto_caja_movimiento(gasto_id)
-    return gasto_id
+    clasificacion = normalizar_clasificacion_gasto(data.get("clasificacion"), categoria)
+
+    with write_transaction() as conn:
+        caja = validar_gasto_efectivo_contra_caja({**data, "fecha": fecha}, cursor=conn.cursor())
+        proveedor = data.get("proveedor", "")
+        if proveedor_nuevo:
+            existente = conn.execute(
+                "SELECT nombre FROM proveedores WHERE lower(trim(nombre)) = lower(?) LIMIT 1", (proveedor_nuevo,),
+            ).fetchone()
+            if existente:
+                proveedor = existente["nombre"]
+            else:
+                add_proveedor({"nombre": proveedor_nuevo}, conn=conn)
+                proveedor = proveedor_nuevo
+        gasto_id = q(
+            """INSERT INTO gastos
+            (fecha,tipo,categoria,clasificacion,descripcion,monto,iva_incluido,medio_pago,proveedor,necesario,comprobante,observaciones)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (fecha, data.get('tipo', 'Gasto'),
+             categoria, clasificacion, data.get('descripcion', ''), monto,
+             int(data.get('iva_incluido', 1)), medio_pago, proveedor,
+             necesario, data.get('comprobante', ''), data.get('observaciones', '')),
+            commit=True, conn=conn,
+        )
+        if caja:
+            descripcion = data.get("descripcion") or categoria or "Gasto operativo"
+            crear_movimiento_caja(caja["id"], "EGRESO", monto, f"Gasto #{gasto_id}: {descripcion}",
+                                  gasto_id=gasto_id, conn=conn)
+        if usuario is not None:
+            registrar_auditoria(
+                "GASTO_REGISTRADO", "gasto", gasto_id,
+                detalle=f"{categoria or 'Sin categoria'} · {data.get('descripcion') or 'Sin descripcion'} · {monto:.2f}",
+                usuario=usuario, rol=rol, conn=conn,
+            )
+        return gasto_id
 
 
 def update_gasto(gid, data):
-    """Actualiza un gasto."""
+    """Valida la solicitud y conserva la política de anular y volver a cargar."""
+    validar_campos_gasto(data)
     gasto_actual = get_gasto(gid)
     if not gasto_actual:
         raise ValueError("El gasto indicado no existe.")
@@ -5673,45 +5644,43 @@ def update_gasto(gid, data):
 
 def anular_gasto(gid, motivo='', usuario='', rol=''):
     """Anula un gasto sin borrarlo para conservar historial y coherencia."""
-    gasto = get_gasto(gid)
-    if not gasto:
-        raise ValueError("El gasto indicado no existe.")
-    if int(gasto["anulado"] or 0):
-        raise ValueError("El gasto seleccionado ya está anulado.")
+    with write_transaction() as conn:
+        gasto = q("SELECT * FROM gastos WHERE id=?", (gid,), fetchone=True, conn=conn)
+        if not gasto:
+            raise ValueError("El gasto indicado no existe.")
+        if int(gasto["anulado"] or 0):
+            raise ValueError("El gasto seleccionado ya está anulado.")
 
-    motivo_limpio = str(motivo or "").strip()
-    if not motivo_limpio:
-        raise ValueError("El motivo de anulación es obligatorio.")
+        motivo_limpio = str(motivo or "").strip()
+        if not motivo_limpio:
+            raise ValueError("El motivo de anulación es obligatorio.")
 
-    movimiento = get_caja_movimiento_activo_por_gasto(gid)
-    if movimiento and int(movimiento["caja_estado"] or 0) != 1:
-        raise ValueError("No podés anular este gasto porque impacta una caja cerrada.")
+        movimiento = get_caja_movimiento_activo_por_gasto(gid, conn=conn)
+        if movimiento and int(movimiento["caja_estado"] or 0) != 1:
+            raise ValueError("No podés anular este gasto porque impacta una caja cerrada.")
 
-    if movimiento:
-        anular_caja_movimiento(
-            int(movimiento["id"]),
-            f"Anulación de gasto #{gid}: {motivo_limpio}",
-            usuario=str(usuario or "").strip(),
-            permitir_vinculado_gasto=True,
+        marca_tiempo = datetime.now().replace(second=0, microsecond=0).strftime("%Y-%m-%d %H:%M:%S")
+        if movimiento:
+            _marcar_movimiento_anulado(
+                movimiento["id"], f"Anulación de gasto #{gid}: {motivo_limpio}",
+                usuario, marca_tiempo, conn=conn,
+            )
+        q(
+            """UPDATE gastos
+            SET anulado=1, anulada_at=?, anulada_por=?, motivo_anulacion=?
+            WHERE id=?""",
+            (marca_tiempo, str(usuario or "").strip(), motivo_limpio, gid),
+            commit=True, conn=conn,
         )
-
-    marca_tiempo = datetime.now().replace(second=0, microsecond=0).strftime("%Y-%m-%d %H:%M:%S")
-    q(
-        """UPDATE gastos
-        SET anulado=1, anulada_at=?, anulada_por=?, motivo_anulacion=?
-        WHERE id=?""",
-        (marca_tiempo, str(usuario or "").strip(), motivo_limpio, gid),
-        commit=True,
-    )
-    registrar_auditoria(
-        "ANULACION_GASTO",
-        "gasto",
-        gid,
-        detalle=f"{gasto['categoria'] or 'Sin categoria'} · {gasto['descripcion'] or 'Sin descripcion'} · {float(gasto['monto'] or 0):.2f}",
-        motivo=motivo_limpio,
-        usuario=usuario,
-        rol=rol,
-    )
+        registrar_auditoria(
+            "ANULACION_GASTO",
+            "gasto",
+            gid,
+            detalle=f"{gasto['categoria'] or 'Sin categoria'} · {gasto['descripcion'] or 'Sin descripcion'} · {float(gasto['monto'] or 0):.2f}",
+            motivo=motivo_limpio,
+            usuario=usuario,
+            rol=rol, conn=conn,
+        )
     return get_gasto(gid)
 
 
