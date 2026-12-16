@@ -52,9 +52,10 @@ class UpdateCheckerTests(unittest.TestCase):
         self.assertEqual(info["latest"], "9.9.9")
         self.assertEqual(info["asset_name"], update_checker.WINDOWS_INSTALLER)
         self.assertEqual(info["asset_kind"], "windows")
-        self.assertFalse(update_checker._asset_matches_platform("otro_instalador.exe"))
-        self.assertFalse(update_checker._asset_matches_platform(update_checker.LINUX_INSTALLER))
-        self.assertFalse(update_checker._asset_matches_platform(f"{update_checker.WINDOWS_INSTALLER}.sig"))
+        with patch.object(update_checker.sys, "platform", "win32"):
+            self.assertFalse(update_checker._asset_matches_platform("otro_instalador.exe"))
+            self.assertFalse(update_checker._asset_matches_platform(update_checker.LINUX_INSTALLER))
+            self.assertFalse(update_checker._asset_matches_platform(f"{update_checker.WINDOWS_INSTALLER}.sig"))
 
     def test_windows_keeps_versioned_legacy_compatibility(self):
         info = self._check_release("win32", [_asset("NexarTienda_9.9.9_Setup.exe")])

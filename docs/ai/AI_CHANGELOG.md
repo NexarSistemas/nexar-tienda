@@ -2,6 +2,14 @@
 
 Registro de avances hechos por Codex, Copilot, Gemini o ChatGPT.
 
+## 2026-12-16 — Codex — fix/estabilizacion-pruebas
+
+- Issue #220. Las pruebas de activación con respuestas simuladas de SDK y
+  activación remota comprueban el plan sincronizado en SQLite temporal, incluida
+  la normalización de `MENSUAL_FULL` a `FULL` y la persistencia del vendedor.
+- Las comprobaciones de rechazo de instaladores en el escenario Windows se
+  ejecutan bajo la plataforma simulada, al igual que las del escenario Linux.
+
 ## 2026-12-16 — Codex — fix/importacion-csv-duplicados
 
 - Issue #207. El CSV general valida todas las filas antes de guardar. Admite
