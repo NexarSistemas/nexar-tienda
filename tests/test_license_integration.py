@@ -2008,8 +2008,11 @@ class LicenseIntegrationTests(unittest.TestCase):
             "modules": ["core", "clientes"],
         }
 
-        with mock.patch.object(self.routes_main.db, "get_license_info", return_value={"tier": "DEMO"}), \
-             mock.patch.object(self.routes_main.db, "sync_license_from_remote") as sync_mock, \
+        self.assertEqual(self.database.get_license_info()["tier"], "DEMO")
+        with mock.patch.object(self.license_sdk, "_import_module", side_effect=ImportError), \
+             mock.patch.object(
+                 self.database, "sync_license_from_remote", wraps=self.database.sync_license_from_remote
+             ) as sync_mock, \
              mock.patch("services.license_sdk.import_validar_licencia_detalle", return_value=lambda *args, **kwargs: {"ok": True, "license": license_payload, "source": "online"}), \
              mock.patch("services.license_sdk.import_validar_licencia", return_value=None):
             ok, message = self.routes_main.validate_license_key("NXR-BASICA-001", debug=False)
@@ -2019,9 +2022,10 @@ class LicenseIntegrationTests(unittest.TestCase):
         sync_mock.assert_called_once()
         synced = sync_mock.call_args.args[0]
         self.assertEqual(synced["license_key"], license_payload["license_key"])
-        self.assertEqual(synced["plan_original"], "BASICA")
-        self.assertEqual(synced["plan_efectivo"], "BASICA")
-        self.assertEqual(synced["tier"], "BASICA")
+        info = self.database.get_license_info()
+        self.assertEqual(info["plan_original"], "BASICA")
+        self.assertEqual(info["plan_efectivo"], "BASICA")
+        self.assertEqual(info["tier"], "BASICA")
 
     def test_validate_license_key_sincroniza_codigo_vendedor_si_existe(self):
         license_payload = {
@@ -2033,8 +2037,11 @@ class LicenseIntegrationTests(unittest.TestCase):
         remote_payload = dict(license_payload)
         remote_payload["codigo_vendedor"] = "VEND123"
 
-        with mock.patch.object(self.routes_main.db, "get_license_info", return_value={"tier": "DEMO"}), \
-             mock.patch.object(self.routes_main.db, "sync_license_from_remote") as sync_mock, \
+        self.assertEqual(self.database.get_license_info()["tier"], "DEMO")
+        with mock.patch.object(self.license_sdk, "_import_module", side_effect=ImportError), \
+             mock.patch.object(
+                 self.database, "sync_license_from_remote", wraps=self.database.sync_license_from_remote
+             ) as sync_mock, \
              mock.patch("services.license_sdk.import_validar_licencia_detalle", return_value=lambda *args, **kwargs: {"ok": True, "license": license_payload, "source": "online"}), \
              mock.patch("services.license_sdk.import_validar_licencia", return_value=None), \
              mock.patch("services.supabase_license_api.activate_license", return_value=(True, "ok", remote_payload)) as activate_mock:
@@ -2048,8 +2055,10 @@ class LicenseIntegrationTests(unittest.TestCase):
         synced = sync_mock.call_args.args[0]
         self.assertEqual(synced["license_key"], remote_payload["license_key"])
         self.assertEqual(synced["codigo_vendedor"], "VEND123")
-        self.assertEqual(synced["plan_original"], "BASICA")
-        self.assertEqual(synced["plan_efectivo"], "BASICA")
+        info = self.database.get_license_info()
+        self.assertEqual(info["vendor_code"], "VEND123")
+        self.assertEqual(info["plan_original"], "BASICA")
+        self.assertEqual(info["plan_efectivo"], "BASICA")
 
     def test_validate_license_key_permite_activar_pro_desde_demo(self):
         license_payload = {
@@ -2059,8 +2068,11 @@ class LicenseIntegrationTests(unittest.TestCase):
             "modules": ["core", "reportes"],
         }
 
-        with mock.patch.object(self.routes_main.db, "get_license_info", return_value={"tier": "DEMO"}), \
-             mock.patch.object(self.routes_main.db, "sync_license_from_remote") as sync_mock, \
+        self.assertEqual(self.database.get_license_info()["tier"], "DEMO")
+        with mock.patch.object(self.license_sdk, "_import_module", side_effect=ImportError), \
+             mock.patch.object(
+                 self.database, "sync_license_from_remote", wraps=self.database.sync_license_from_remote
+             ) as sync_mock, \
              mock.patch("services.license_sdk.import_validar_licencia_detalle", return_value=lambda *args, **kwargs: {"ok": True, "license": license_payload, "source": "online"}), \
              mock.patch("services.license_sdk.import_validar_licencia", return_value=None):
             ok, message = self.routes_main.validate_license_key("NXR-PRO-001", debug=False)
@@ -2070,9 +2082,10 @@ class LicenseIntegrationTests(unittest.TestCase):
         sync_mock.assert_called_once()
         synced = sync_mock.call_args.args[0]
         self.assertEqual(synced["license_key"], license_payload["license_key"])
-        self.assertEqual(synced["plan_original"], "PRO")
-        self.assertEqual(synced["plan_efectivo"], "PRO")
-        self.assertEqual(synced["tier"], "PRO")
+        info = self.database.get_license_info()
+        self.assertEqual(info["plan_original"], "PRO")
+        self.assertEqual(info["plan_efectivo"], "PRO")
+        self.assertEqual(info["tier"], "PRO")
 
     def test_validate_license_key_permite_activar_full_desde_demo_sin_basica_previa(self):
         license_payload = {
@@ -2082,9 +2095,12 @@ class LicenseIntegrationTests(unittest.TestCase):
             "modules": ["core", "reportes", "multinegocio"],
         }
 
-        with mock.patch.object(self.routes_main.db, "get_license_info", return_value={"tier": "DEMO"}), \
-             mock.patch.object(self.routes_main.db, "get_config", return_value={"basica_activada": "0"}), \
-             mock.patch.object(self.routes_main.db, "sync_license_from_remote") as sync_mock, \
+        self.assertEqual(self.database.get_license_info()["tier"], "DEMO")
+        self.assertEqual(self.database.get_config().get("basica_activada", "0"), "0")
+        with mock.patch.object(self.license_sdk, "_import_module", side_effect=ImportError), \
+             mock.patch.object(
+                 self.database, "sync_license_from_remote", wraps=self.database.sync_license_from_remote
+             ) as sync_mock, \
              mock.patch("services.license_sdk.import_validar_licencia_detalle", return_value=lambda *args, **kwargs: {"ok": True, "license": license_payload, "source": "online"}), \
              mock.patch("services.license_sdk.import_validar_licencia", return_value=None):
             ok, message = self.routes_main.validate_license_key("NXR-FULL-001", debug=False)
@@ -2094,9 +2110,11 @@ class LicenseIntegrationTests(unittest.TestCase):
         sync_mock.assert_called_once()
         synced = sync_mock.call_args.args[0]
         self.assertEqual(synced["license_key"], license_payload["license_key"])
-        self.assertEqual(synced["plan_original"], "MENSUAL_FULL")
-        self.assertEqual(synced["plan_efectivo"], "MENSUAL_FULL")
-        self.assertEqual(synced["tier"], "MENSUAL_FULL")
+        self.assertEqual(synced["plan"], "MENSUAL_FULL")
+        info = self.database.get_license_info()
+        self.assertEqual(info["plan_original"], "FULL")
+        self.assertEqual(info["plan_efectivo"], "FULL")
+        self.assertEqual(info["tier"], "FULL")
 
     def test_licensing_payload_acepta_full_y_alias_mensual_full(self):
         from services.licensing import validate_license_payload
