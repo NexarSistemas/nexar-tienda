@@ -7,12 +7,15 @@ import os
 import time
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import platform
 import webbrowser
 from uuid import uuid4
+from contextlib import closing
 from datetime import date, datetime, timedelta
 from functools import wraps
 from io import BytesIO, StringIO
@@ -2165,13 +2168,17 @@ def _validar_gasto_efectivo_contra_caja(data: dict) -> bool:
     return True
 
 
+_backup_lock = threading.Lock()
+
+
 def _backup_list() -> list[dict]:
     backup_dir = _backup_dir()
     backup_dir.mkdir(parents=True, exist_ok=True)
     items = []
-    for path in sorted(backup_dir.glob("*.db"), key=lambda p: p.stat().st_mtime, reverse=True):
-        stat = path.stat()
-        items.append({"nombre": path.name, "fecha": datetime.fromtimestamp(stat.st_mtime).strftime("%d/%m/%Y %H:%M"), "tamanio_kb": round(stat.st_size / 1024, 1)})
+    with _backup_lock:
+        for path in sorted(backup_dir.glob("*.db"), key=lambda p: p.stat().st_mtime, reverse=True):
+            stat = path.stat()
+            items.append({"nombre": path.name, "fecha": datetime.fromtimestamp(stat.st_mtime).strftime("%d/%m/%Y %H:%M"), "tamanio_kb": round(stat.st_size / 1024, 1)})
     return items
 
 
@@ -2549,29 +2556,79 @@ def _backup_file(nombre: str) -> Path:
     return path
 
 
-def _is_sqlite_database(path: Path) -> bool:
+def _open_backup_db(path: Path, *, mode: str) -> sqlite3.Connection:
+    return sqlite3.connect(f"{path.resolve().as_uri()}?mode={mode}", uri=True)
+
+
+def _copy_sqlite(source: sqlite3.Connection, target: sqlite3.Connection, *, wait: bool = True) -> None:
+    deadline = time.monotonic() + (5 if wait else 0)
+
+    def check_progress(status, _remaining, _total):
+        if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) and time.monotonic() >= deadline:
+            raise sqlite3.OperationalError("La base de datos está ocupada.")
+
+    # SQLite confirma la copia al terminar y revierte la escritura si se interrumpe.
+    source.backup(target, pages=128, progress=check_progress, sleep=0.05)
+
+
+def _snapshot_backup(source: sqlite3.Connection, now: datetime) -> Path:
+    backup_dir = _backup_dir()
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    prefix = f"nexar_comercio_{now:%Y-%m-%d_%H-%M-%S}_{uuid4().hex}_"
+    with tempfile.NamedTemporaryFile(dir=backup_dir, prefix=prefix, suffix=".tmp", delete=False) as temp:
+        staging = Path(temp.name)
+    target = staging.with_suffix(".db")
     try:
-        with path.open("rb") as fh:
-            return fh.read(16) == b"SQLite format 3\x00"
-    except Exception:
-        return False
+        with closing(_open_backup_db(staging, mode="rw")) as snapshot:
+            _copy_sqlite(source, snapshot)
+            snapshot.execute("PRAGMA journal_mode=DELETE")
+        staging.replace(target)
+    finally:
+        staging.unlink(missing_ok=True)
+    return target
+
+
+def _backup_keep() -> int:
+    try:
+        return max(1, int(db.get_config().get("backup_keep") or 10))
+    except ValueError:
+        return 10
+
+
+def _prune_backups(keep: int, *protected: Path) -> None:
+    protected = {path.resolve() for path in protected}
+    try:
+        candidates = sorted(
+            (path for path in _backup_dir().glob("*.db") if path.resolve() not in protected),
+            key=lambda path: path.stat().st_mtime_ns,
+            reverse=True,
+        )
+        for extra in candidates[max(0, keep - len(protected)):]:
+            extra.unlink(missing_ok=True)
+    except OSError:
+        logger.warning("No se pudo completar la retención de respaldos.", exc_info=True)
 
 
 def _make_backup() -> Path:
-    backup_dir = _backup_dir()
-    backup_dir.mkdir(parents=True, exist_ok=True)
-    target = backup_dir / f"nexar_comercio_{datetime.now().strftime('%Y-%m-%d_%H-%M')}.db"
-    shutil.copy2(db.DB_PATH, target)
-    try:
-        if os.name != "nt":
-            target.chmod(0o600)
-    except Exception:
-        pass
-    db.set_config({"backup_ultimo": datetime.now().strftime("%Y-%m-%d %H:%M")})
-    keep = int(db.get_config().get("backup_keep", "10") or 10)
-    for extra in sorted(backup_dir.glob("*.db"), key=lambda p: p.stat().st_mtime, reverse=True)[keep:]:
-        extra.unlink(missing_ok=True)
-    return target
+    with _backup_lock:
+        now = datetime.now()
+        with closing(_open_backup_db(Path(db.DB_PATH), mode="ro")) as active:
+            target = _snapshot_backup(active, now)
+        db.set_config({"backup_ultimo": now.strftime("%Y-%m-%d %H:%M")})
+        _prune_backups(_backup_keep(), target)
+        return target
+
+
+def _backup_schema(conn: sqlite3.Connection) -> dict:
+    tables = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*'"
+    ).fetchall()
+    return {
+        name: {tuple(column) for column in conn.execute(
+            "SELECT name, upper(type), pk FROM pragma_table_info(?)", (name,)
+        )}
+        for (name,) in tables
+    }
 
 
 def _caja_abierta():
@@ -6390,16 +6447,46 @@ def respaldo_descargar(nombre):
 @main_bp.route("/respaldo/restaurar/<nombre>", methods=["POST"])
 @admin_required
 def respaldo_restaurar(nombre):
-    source = _backup_file(nombre)
-    if not _is_sqlite_database(source):
-        abort(400)
-    _make_backup()
-    shutil.copy2(source, db.DB_PATH)
-    try:
-        if os.name != "nt":
-            Path(db.DB_PATH).chmod(0o600)
-    except Exception:
-        pass
+    with _backup_lock:
+        source = _backup_file(nombre)
+        active_path = Path(db.DB_PATH)
+        preventive = None
+        try:
+            if not source.is_file() or source.samefile(active_path):
+                abort(400, "El archivo seleccionado no es un respaldo válido.")
+            with closing(_open_backup_db(active_path, mode="rw")) as active:
+                active_schema = _backup_schema(active)
+                with closing(_open_backup_db(source, mode="ro")) as backup:
+                    # La validación y la restauración leen la misma instantánea.
+                    backup.execute("BEGIN")
+                    try:
+                        valid = backup.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+                        source_schema = _backup_schema(backup) if valid else {}
+                        if not valid or any(
+                            source_schema.get(table) != columns
+                            for table, columns in active_schema.items()
+                        ):
+                            abort(400, "El respaldo está dañado o su esquema no es compatible con Nexar Comercio.")
+                    except sqlite3.DatabaseError:
+                        abort(400, "El respaldo está dañado o no es una base SQLite válida.")
+
+                    keep = _backup_keep()
+                    # Si hay otro escritor, cancelar en vez de esperar y sobrescribir sus cambios.
+                    active.execute("PRAGMA busy_timeout=0")
+                    version, = active.execute("PRAGMA data_version").fetchone()
+                    with closing(_open_backup_db(active_path, mode="ro")) as original:
+                        preventive = _snapshot_backup(original, datetime.now())
+                    if active.execute("PRAGMA data_version").fetchone() != (version,):
+                        raise sqlite3.OperationalError("La base activa cambió durante la copia preventiva.")
+                    _copy_sqlite(backup, active, wait=False)
+        except (OSError, sqlite3.DatabaseError):
+            logger.exception("No se pudo restaurar el respaldo %s.", nombre)
+            message = "No se pudo restaurar el respaldo."
+            if preventive:
+                message += f" Se conservó la copia preventiva {preventive.name}."
+            flash(message, "danger")
+            return redirect(url_for("respaldo"))
+        _prune_backups(keep, source, preventive)
     return redirect(url_for("respaldo"))
 
 
