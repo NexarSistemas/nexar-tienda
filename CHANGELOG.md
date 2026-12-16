@@ -4,6 +4,13 @@ Todos los cambios importantes de este proyecto se documentan en este archivo.
 
 ---
 
+## [1.37.1] - 2026-12-15
+
+### Fixed
+
+- Se conserva la DEMO confirmada ante activaciones duplicadas y fallos de recuperación (#197).
+- Se procesan en orden las operaciones del carrito para evitar la pérdida de productos al agregarlos rápidamente (#199).
+
 ## [1.37.0] - 2026-08-14
 
 ### Added

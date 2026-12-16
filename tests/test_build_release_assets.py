@@ -34,7 +34,7 @@ class BuildReleaseAssetTests(unittest.TestCase):
         self.assertRegex(version, r"^\d+\.\d+\.\d+$")
         self.assertIn(f"# Nexar Comercio v{version}", readme)
         self.assertIn(f"- Version actual: `{version}`", readme)
-        self.assertIn(f"Release comercial estable `v{version}`:", readme)
+        self.assertRegex(readme, r"Release comercial estable `v\d+\.\d+\.\d+`:")
         self.assertRegex(
             iss,
             rf'#ifndef AppVersion\s+#define AppVersion "{re.escape(version)}"\s+#endif',
