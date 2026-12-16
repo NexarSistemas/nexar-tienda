@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import logging
+import math
 import os
 import time
 import re
@@ -367,7 +369,7 @@ def _validar_codigos_barras_manuales(filas: list[dict], errores: list[str], *, r
         vistos[codigo_key] = row_label
 
 
-def _parse_float_csv(value, field_name: str, row_number: int, *, allow_zero: bool = True, must_be_positive: bool = False) -> float:
+def _parse_float_csv(value, field_name: str, row_number: int) -> float:
     texto = str(value or "").strip().replace(",", ".")
     if texto == "":
         raise ValueError(f"Fila {row_number}: {field_name} es obligatorio.")
@@ -375,12 +377,10 @@ def _parse_float_csv(value, field_name: str, row_number: int, *, allow_zero: boo
         numero = float(texto)
     except ValueError as exc:
         raise ValueError(f"Fila {row_number}: {field_name} debe ser numérico.") from exc
+    if not math.isfinite(numero):
+        raise ValueError(f"Fila {row_number}: {field_name} debe ser finito.")
     if numero < 0:
         raise ValueError(f"Fila {row_number}: {field_name} no puede ser negativo.")
-    if not allow_zero and numero == 0:
-        raise ValueError(f"Fila {row_number}: {field_name} no puede ser cero.")
-    if must_be_positive and numero <= 0:
-        raise ValueError(f"Fila {row_number}: {field_name} debe ser mayor a 0.")
     return numero
 
 
@@ -396,13 +396,7 @@ def _validar_fila_importacion_producto(row: dict[str, str], row_number: int, rub
 
     costo = _parse_float_csv(normalized["costo"], "costo", row_number)
     precio_venta = _parse_float_csv(normalized["precio_venta"], "precio_venta", row_number)
-    stock_actual = _parse_float_csv(
-        normalized["stock_actual"],
-        "stock_actual",
-        row_number,
-        allow_zero=False,
-        must_be_positive=True,
-    )
+    stock_actual = _parse_float_csv(normalized["stock_actual"], "stock_actual", row_number)
 
     stock_minimo = 5.0
     if normalized["stock_minimo"]:
@@ -415,7 +409,7 @@ def _validar_fila_importacion_producto(row: dict[str, str], row_number: int, rub
     unidad = normalizar_unidad(normalized["unidad"] or "unidad", rubro_actual)
     categoria = normalized["categoria"] or get_categoria_default(rubro_actual)
 
-    return {
+    fila = {
         "descripcion": normalized["descripcion"],
         "marca": normalized["marca"],
         "categoria": categoria,
@@ -430,6 +424,140 @@ def _validar_fila_importacion_producto(row: dict[str, str], row_number: int, rub
         "unidad": unidad,
         "_row_label": f"Fila {row_number}",
     }
+    try:
+        _, _, _, fraccionable, *stock_base = db._prepare_stock_producto(fila, rubro_actual)
+    except ValueError as exc:
+        raise ValueError(f"Fila {row_number}: {exc}") from exc
+    if not all(math.isfinite(cantidad) for cantidad in stock_base):
+        raise ValueError(f"Fila {row_number}: el stock excede el rango de la unidad.")
+    if not fraccionable and not stock_actual.is_integer():
+        raise ValueError(f"Fila {row_number}: stock_actual debe ser entero para esta unidad.")
+    return fila
+
+
+def _leer_csv_productos(contenido: str, rubro_actual: str, errores: list[str]) -> list[dict[str, str]]:
+    reader = csv.reader(StringIO(contenido), strict=True)
+    row_number = 1
+    filas = []
+    try:
+        raw_headers = next(reader, [])
+        if not raw_headers:
+            errores.append("El archivo CSV está vacío o no tiene encabezados.")
+            return filas
+        headers = [_normalizar_csv_header(col) for col in raw_headers]
+        missing = PRODUCTOS_IMPORT_REQUIRED_COLUMNS.difference(headers)
+        if missing:
+            errores.append("Fila 1: faltan columnas obligatorias: " + ", ".join(sorted(missing)) + ".")
+        elif len(set(headers)) != len(headers):
+            errores.append("Fila 1: el archivo tiene columnas duplicadas.")
+        if errores:
+            return filas
+
+        while True:
+            row_number = reader.line_num + 1
+            values = next(reader, None)
+            if values is None:
+                break
+            if not any(value.strip() for value in values):
+                continue
+            if len(values) > len(headers):
+                errores.append(f"Fila {row_number}: hay más campos que columnas.")
+                continue
+            try:
+                fila = _validar_fila_importacion_producto(dict(zip(headers, values)), row_number, rubro_actual)
+            except ValueError as exc:
+                errores.append(str(exc))
+                continue
+            if fila is not None:
+                filas.append(fila)
+    except csv.Error:
+        errores.append(f"Fila {row_number}: formato CSV inválido.")
+    if not errores and not filas:
+        errores.append("El CSV no contiene filas válidas para importar.")
+    return filas
+
+
+def _nombre_importacion(nombre: str) -> str:
+    return " ".join(nombre.casefold().split())
+
+
+def _coincidencias_csv_productos(cursor, filas):
+    productos = cursor.execute("SELECT id, descripcion, codigo_barras FROM productos").fetchall()
+    nombres = {}
+    for producto in productos:
+        nombres.setdefault(_nombre_importacion(producto["descripcion"]), []).append(producto["id"])
+    codigos_existentes = {
+        db.normalize_codigo_barras(row["codigo_barras"]).casefold()
+        for row in [*productos, *cursor.execute("SELECT codigo_barras FROM producto_variantes WHERE codigo_barras IS NOT NULL")]
+        if row["codigo_barras"]
+    }
+    codigos_csv = {}
+    nombres_csv = {
+        _nombre_importacion(fila["descripcion"]): fila["_row_label"]
+        for fila in filas if fila["codigo_barras"]
+    }
+    coincidencias = {}
+    for fila in filas:
+        etiqueta = fila["_row_label"]
+        codigo = fila["codigo_barras"]
+        nombre = _nombre_importacion(fila["descripcion"])
+        if codigo:
+            clave = codigo.casefold()
+            if clave in codigos_csv:
+                coincidencias[etiqueta] = ("codigo", f"el código de barras '{codigo}' se repite en {codigos_csv[clave]}.", [])
+            elif clave in codigos_existentes:
+                coincidencias[etiqueta] = ("codigo", f"el código de barras '{codigo}' ya existe en el catálogo.", [])
+            codigos_csv.setdefault(clave, etiqueta)
+        elif nombre in nombres:
+            coincidencias[etiqueta] = ("posible", f"«{fila['descripcion']}» coincide por nombre con el catálogo.", sorted(nombres[nombre]))
+        elif nombre in nombres_csv:
+            coincidencias[etiqueta] = ("posible", f"«{fila['descripcion']}» coincide por nombre con {nombres_csv[nombre]}.", [])
+        nombres_csv.setdefault(nombre, etiqueta)
+    return coincidencias, codigos_existentes.union(codigos_csv)
+
+
+def _importar_lote_csv_productos(filas, rubro, generar_codigo, contenido, decision, revision_anterior):
+    with closing(db.get_conn()) as conn, conn:
+        cursor = conn.cursor()
+        cursor.execute("BEGIN IMMEDIATE")
+        coincidencias, reservados = _coincidencias_csv_productos(cursor, filas)
+        huella_archivo = hashlib.sha256(contenido.encode()).hexdigest()
+        revision = hashlib.sha256(json.dumps(
+            [huella_archivo, rubro, generar_codigo, coincidencias], sort_keys=True
+        ).encode()).hexdigest()
+        decision = decision if decision in {"omitir", "crear_posibles"} else None
+        if coincidencias and (not decision or revision != revision_anterior):
+            return 0, coincidencias, revision
+        if decision and revision != revision_anterior:
+            raise ValueError("El archivo o sus coincidencias cambiaron. Revisalo y volvé a subirlo.")
+
+        a_importar = [
+            fila for fila in filas
+            if fila["_row_label"] not in coincidencias
+            or (decision == "crear_posibles" and coincidencias[fila["_row_label"]][0] == "posible")
+        ]
+        if not a_importar:
+            return 0, coincidencias, None
+        actuales = cursor.execute("SELECT COUNT(*) FROM productos WHERE activo=1").fetchone()[0]
+        check = db.check_license_limits("productos", actuales + len(a_importar))
+        if not check["ok"]:
+            raise ValueError(check["message"])
+
+        for fila in a_importar:
+            try:
+                codigo_barras = fila["codigo_barras"]
+                if generar_codigo and not codigo_barras:
+                    codigo_barras = db._next_codigo_barras_interno_in_cursor(cursor, reservados=reservados)
+                db._insert_producto_in_cursor(
+                    cursor, fila, codigo=db._next_codigo_in_cursor(cursor),
+                    codigo_barras=codigo_barras, rubro_actual=rubro,
+                )
+            except sqlite3.Error as exc:
+                current_app.logger.exception("Error al guardar %s del CSV de productos", fila["_row_label"])
+                raise ValueError(f"{fila['_row_label']}: SQLite no pudo guardar el producto.") from exc
+            except ValueError as exc:
+                raise ValueError(f"{fila['_row_label']}: {exc}") from exc
+        return len(a_importar), coincidencias, None
 
 
 def _get_productos_import_template_dir() -> Path:
@@ -3164,80 +3292,51 @@ def productos_importar():
     cfg = db.get_config()
     rubro_actual = get_rubro_actual(cfg)
     import_errors: list[str] = []
+    coincidencias = {}
+    filas = []
+    revision = None
     filename = ""
     generar_codigo_barras_interno = False
 
     if request.method == "POST":
+        revision_anterior = session.pop("productos_csv_revision", None)
+        decision = request.form.get("resolver_coincidencias")
         generar_codigo_barras_interno = _as_bool(request.form.get("generar_codigo_barras_interno"))
         archivo = request.files.get("archivo_csv")
-        if not archivo or not str(archivo.filename or "").strip():
+        filename = str(archivo.filename or "").strip() if archivo else ""
+        if not filename:
             import_errors.append("Seleccioná un archivo CSV para importar.")
-        else:
-            filename = str(archivo.filename or "").strip()
-            if not filename.lower().endswith(".csv"):
-                import_errors.append("El archivo debe tener extensión .csv.")
+        elif not filename.lower().endswith(".csv"):
+            import_errors.append("El archivo debe tener extensión .csv.")
 
-        filas_validas: list[dict[str, str]] = []
-        if not import_errors and archivo:
+        if not import_errors:
             try:
                 contenido = archivo.stream.read().decode("utf-8-sig")
             except UnicodeDecodeError:
                 import_errors.append("No se pudo leer el archivo. Usá UTF-8 o la plantilla descargable.")
-                contenido = ""
+            else:
+                filas = _leer_csv_productos(contenido, rubro_actual, import_errors)
 
-            if not import_errors:
-                buffer = StringIO(contenido)
-                reader = csv.reader(buffer)
-                try:
-                    raw_headers = next(reader)
-                except StopIteration:
-                    import_errors.append("El archivo CSV está vacío.")
-                    raw_headers = []
-
-                if raw_headers:
-                    headers = [_normalizar_csv_header(col) for col in raw_headers]
-                    missing = [
-                        col for col in PRODUCTOS_IMPORT_REQUIRED_COLUMNS
-                        if col not in headers
-                    ]
-                    if missing:
-                        import_errors.append(
-                            "Faltan columnas obligatorias: " + ", ".join(sorted(missing)) + "."
-                        )
-                    elif len(set(headers)) != len(headers):
-                        import_errors.append("El archivo tiene columnas duplicadas.")
-
-                if not import_errors and raw_headers:
-                    buffer.seek(0)
-                    dict_reader = csv.DictReader(buffer, fieldnames=headers)
-                    next(dict_reader, None)
-                    for row_number, row in enumerate(dict_reader, start=2):
-                        try:
-                            validada = _validar_fila_importacion_producto(row, row_number, rubro_actual)
-                        except ValueError as exc:
-                            import_errors.append(str(exc))
-                            continue
-                        if validada is not None:
-                            filas_validas.append(validada)
-
-                if not import_errors and not filas_validas:
-                    import_errors.append("El CSV no contiene filas válidas para importar.")
-
-        _validar_codigos_barras_manuales(filas_validas, import_errors, row_label_key="_row_label")
-
-        if filas_validas:
-            current_count = int(db.q("SELECT COUNT(*) AS total FROM productos WHERE activo=1", fetchone=True)["total"] or 0)
-            check = db.check_license_limits("productos", current_count + len(filas_validas))
-            if not check["ok"]:
-                import_errors.append(check["message"])
-
-        if not import_errors and filas_validas:
-            for fila in filas_validas:
-                if generar_codigo_barras_interno:
-                    fila["generar_codigo_barras_interno"] = "1"
-                db.add_producto(fila)
-            flash(f"Se importaron {len(filas_validas)} productos.", "success")
-            return redirect(url_for("productos"))
+        if not import_errors:
+            try:
+                cantidad, coincidencias, revision = _importar_lote_csv_productos(
+                    filas, rubro_actual, generar_codigo_barras_interno, contenido, decision, revision_anterior
+                )
+            except ValueError as exc:
+                import_errors.append(str(exc))
+            except sqlite3.Error:
+                current_app.logger.exception("Error en la transacción del CSV de productos")
+                import_errors.append("SQLite no pudo completar el guardado del lote.")
+            else:
+                if revision:
+                    session["productos_csv_revision"] = revision
+                else:
+                    if cantidad:
+                        flash(f"Se importaron {cantidad} productos.", "success")
+                    omitidas = len(filas) - cantidad
+                    if omitidas:
+                        flash(f"Se omitieron {omitidas} filas con coincidencias.", "info")
+                    return redirect(url_for("productos"))
 
     return render_template(
         "productos_importar.html",
@@ -3245,6 +3344,10 @@ def productos_importar():
         columnas_obligatorias=sorted(PRODUCTOS_IMPORT_REQUIRED_COLUMNS),
         rubro_actual=rubro_actual,
         import_errors=import_errors,
+        coincidencias=coincidencias,
+        nuevas=len(filas) - len(coincidencias),
+        revisar_coincidencias=bool(revision),
+        hay_posibles=any(tipo == "posible" for tipo, _, _ in coincidencias.values()),
         filename=filename,
         template_dir=str(_get_productos_import_template_dir()),
         template_filename=PRODUCTOS_IMPORT_TEMPLATE_FILENAME,

@@ -2492,32 +2492,34 @@ def codigo_barras_exists(codigo_barras, exclude_id=None) -> bool:
 def next_codigo_barras_interno():
     """Genera el proximo codigo de barras interno disponible."""
     conn = get_conn()
-    c = conn.cursor()
     try:
-        row = c.execute(
-            "SELECT valor FROM config WHERE clave='siguiente_codigo_barras_interno'"
-        ).fetchone()
-        siguiente = int((row["valor"] if row else "1") or 1)
-        while True:
-            codigo = f"NXR{siguiente:08d}"
-            existe = c.execute(
-                "SELECT 1 FROM productos WHERE TRIM(COALESCE(codigo_barras, '')) = ? LIMIT 1",
-                (codigo,),
-            ).fetchone()
-            existe_variante = c.execute(
-                "SELECT 1 FROM producto_variantes WHERE TRIM(COALESCE(codigo_barras, '')) = ? LIMIT 1",
-                (codigo,),
-            ).fetchone()
-            if not existe and not existe_variante:
-                c.execute(
-                    "INSERT OR REPLACE INTO config VALUES ('siguiente_codigo_barras_interno', ?)",
-                    (str(siguiente + 1),),
-                )
-                conn.commit()
-                return codigo
-            siguiente += 1
+        codigo = _next_codigo_barras_interno_in_cursor(conn.cursor())
+        conn.commit()
+        return codigo
     finally:
         conn.close()
+
+
+def _next_codigo_barras_interno_in_cursor(c, *, reservados=()):
+    row = c.execute(
+        "SELECT valor FROM config WHERE clave='siguiente_codigo_barras_interno'"
+    ).fetchone()
+    siguiente = int((row["valor"] if row else "1") or 1)
+    while True:
+        codigo = f"NXR{siguiente:08d}"
+        if codigo.casefold() not in reservados and not c.execute(
+            """SELECT 1 FROM productos WHERE TRIM(COALESCE(codigo_barras, '')) = ?
+               UNION ALL
+               SELECT 1 FROM producto_variantes WHERE TRIM(COALESCE(codigo_barras, '')) = ?
+               LIMIT 1""",
+            (codigo, codigo),
+        ).fetchone():
+            c.execute(
+                "INSERT OR REPLACE INTO config VALUES ('siguiente_codigo_barras_interno', ?)",
+                (str(siguiente + 1),),
+            )
+            return codigo
+        siguiente += 1
 
 
 def _resolve_codigo_barras_for_save(data, *, exclude_id=None) -> str:
@@ -3504,13 +3506,7 @@ def validar_cantidad_producto(producto, cantidad, *, campo="cantidad") -> float:
     return round(cantidad_num, 3)
 
 
-def add_producto(data):
-    """Agrega un nuevo producto."""
-    codigo = next_codigo()
-    rubro_actual = get_rubro_actual(get_config())
-    proveedor_habitual = str(data.get('proveedor_habitual') or '').strip()
-    imagen = str(data.get('imagen') or '').strip()
-    codigo_barras = _resolve_codigo_barras_for_save(data)
+def _prepare_stock_producto(data, rubro_actual):
     unidad_seleccionada = normalizar_unidad(data.get('tipo_unidad') or data.get('unidad'), rubro=rubro_actual)
     tipo_unidad = get_unidad_interna(unidad_seleccionada)
     unidad = get_unidad_label(unidad_seleccionada)
@@ -3521,8 +3517,15 @@ def add_producto(data):
     stock_maximo = convertir_cantidad_a_base(data.get('stock_maximo', 50), unidad_seleccionada)
     if not es_fraccionable and not stock_actual.is_integer():
         raise ValueError("El stock inicial solo puede tener decimales para productos fraccionados.")
-    conn = get_conn()
-    c = conn.cursor()
+    return tipo_unidad, unidad, permite_fraccionado, es_fraccionable, stock_actual, stock_minimo, stock_maximo
+
+
+def _insert_producto_in_cursor(c, data, *, codigo, codigo_barras, rubro_actual):
+    tipo_unidad, unidad, permite_fraccionado, es_fraccionable, stock_actual, stock_minimo, stock_maximo = (
+        _prepare_stock_producto(data, rubro_actual)
+    )
+    proveedor_habitual = str(data.get('proveedor_habitual') or '').strip()
+    imagen = str(data.get('imagen') or '').strip()
     c.execute(
         """INSERT INTO productos
         (codigo_interno,codigo_barras,descripcion,marca,imagen,categoria,unidad,tipo_unidad,permite_fraccionado,rubro,por_peso,costo,precio_venta,iva,activo)
@@ -3537,9 +3540,22 @@ def add_producto(data):
         "INSERT INTO stock (producto_id,stock_actual,stock_minimo,stock_maximo,proveedor_habitual) VALUES (?,?,?,?,?)",
         (pid, stock_actual, stock_minimo, stock_maximo, proveedor_habitual)
     )
-    conn.commit()
-    conn.close()
     return pid
+
+
+def add_producto(data):
+    """Agrega un nuevo producto."""
+    codigo = next_codigo()
+    rubro_actual = get_rubro_actual(get_config())
+    codigo_barras = _resolve_codigo_barras_for_save(data)
+    conn = get_conn()
+    try:
+        with conn:
+            return _insert_producto_in_cursor(
+                conn.cursor(), data, codigo=codigo, codigo_barras=codigo_barras, rubro_actual=rubro_actual
+            )
+    finally:
+        conn.close()
 
 
 def update_producto(pid, data):

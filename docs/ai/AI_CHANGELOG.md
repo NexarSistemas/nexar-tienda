@@ -2,6 +2,17 @@
 
 Registro de avances hechos por Codex, Copilot, Gemini o ChatGPT.
 
+## 2026-12-16 — Codex — fix/importacion-csv-duplicados
+
+- Issue #207. El CSV general valida todas las filas antes de guardar. Admite
+  stock inicial cero y conserva las reglas de fraccionamiento de cada unidad.
+- La revisión informa códigos repetidos y posibles coincidencias por nombre con
+  su número de fila. Al volver a seleccionar el mismo archivo se pueden omitir
+  coincidencias o crear explícitamente las fichas que coinciden solo por nombre.
+  Los códigos repetidos quedan excluidos y el catálogo existente se conserva.
+- Productos, stock y contadores de código se guardan en una transacción SQLite.
+  Si falla cualquier alta, se revierte el lote.
+
 ## 2026-12-16 — Codex — fix/pos-validacion-cobros
 
 - Issue #206. El POS valida descuentos y efectivo en centavos. Flask toma el
