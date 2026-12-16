@@ -97,6 +97,7 @@ class VentaFinalizarTemporadaTests(unittest.TestCase):
                 "cliente_nombre": "Mostrador",
                 "medio_pago": "Efectivo",
                 "descuento_adicional": "0",
+                "efectivo_recibido": "150",
             },
         ):
             session["user"] = {
