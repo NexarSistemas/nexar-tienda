@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Iterable, Mapping
 
 
@@ -28,12 +29,18 @@ def _coerce_date(value) -> date | None:
         return None
 
 
-def calcular_saldo_cliente_desde_movimientos(movimientos: Iterable[Mapping]) -> float:
+def calcular_saldo_cliente_desde_movimientos(movimientos: Iterable[Mapping], *, en_decimal=False) -> float | Decimal:
     """
     Fuente de verdad de clientes: cc_clientes_mov.
 
     La reconciliacion con ventas sigue dependiendo de venta_id en el modelo actual.
     """
+    if en_decimal:
+        return sum(
+            (Decimal(str(_get_value(movimiento, "debe") or 0))
+             - Decimal(str(_get_value(movimiento, "haber") or 0)) for movimiento in movimientos),
+            Decimal(0),
+        )
     saldo = 0.0
     for movimiento in movimientos:
         saldo += _to_float(_get_value(movimiento, "debe")) - _to_float(_get_value(movimiento, "haber"))

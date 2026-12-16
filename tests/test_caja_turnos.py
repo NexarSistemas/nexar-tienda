@@ -92,7 +92,8 @@ class CajaTurnosTests(unittest.TestCase):
     def test_solo_efectivo_suma_al_arqueo(self):
         caja = self.abrir("2026-12-16 08:00:00", 20)
         medios = ("Efectivo", "Débito", "Crédito", "Transferencia", "QR", "Cuenta Corriente")
-        ventas = [self.vender("2026-12-16 09:00:00", 100, medio) for medio in medios]
+        cliente = db.add_cliente({"nombre": "Cliente ficticio"})
+        ventas = [self.vender("2026-12-16 09:00:00", 100, medio, cliente_id=cliente) for medio in medios]
         db.registrar_movimiento_caja_abierta("INGRESO", 30, "Aporte")
         db.registrar_movimiento_caja_abierta("EGRESO", 10, "Retiro")
 

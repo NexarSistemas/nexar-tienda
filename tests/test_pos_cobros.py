@@ -41,13 +41,14 @@ class PosCobrosTests(unittest.TestCase):
     def carrito(self, client=None):
         return (client or self.client).post("/api/carrito/agregar", json={"producto_id": -1}).json
 
-    def agregar(self, precio):
+    def agregar(self, precio, *, client=None):
+        client = client or self.client
         producto = db.add_producto({
             "descripcion": f"Producto ficticio {precio}", "precio_venta": precio,
             "stock_actual": 5, "tipo_unidad": "unidad",
         })
-        response = self.client.post("/api/carrito/agregar", json={
-            "producto_id": producto, "cantidad": 1, "revision": self.carrito()["revision"],
+        response = client.post("/api/carrito/agregar", json={
+            "producto_id": producto, "cantidad": 1, "revision": self.carrito(client)["revision"],
         })
         self.assertTrue(response.json["ok"], response.json)
         return producto
@@ -206,3 +207,100 @@ class PosCobrosTests(unittest.TestCase):
         self.assertEqual(db.get_config_valor("siguiente_ticket"), ticket)
         self.assertEqual(self.carrito()["revision"], revision)
         self.assertEqual(self.cobrar(efectivo_recibido="1250").location, "/ticket/1")
+
+
+    def cliente_credito(self, limite):
+        return db.add_cliente({"nombre": "Cliente ficticio", "limite_credito": limite})
+
+    def venta_fiada(self, cliente, total, **kwargs):
+        return db.crear_venta([{"subtotal": total}], "Cliente ficticio", "Cuenta Corriente", 0, "lab",
+                             cliente_id=cliente, **kwargs)
+
+    def test_limite_cero_admite_ventas_con_deuda(self):
+        cliente = self.cliente_credito(0)
+        self.venta_fiada(cliente, 425)
+        self.venta_fiada(cliente, 3750)
+        self.assertEqual(db.get_saldo_cliente(cliente), 4175)
+
+    def test_admite_credito_disponible_y_limite_exacto_en_centavos(self):
+        cliente = self.cliente_credito(0.30)
+        self.assertEqual(db.get_saldo_cliente(cliente), 0)
+        self.venta_fiada(cliente, 0.10)
+        self.venta_fiada(cliente, 0.20)
+        self.assertAlmostEqual(db.get_saldo_cliente(cliente), 0.30)
+        with self.assertRaisesRegex(ValueError, "supera el límite"):
+            self.venta_fiada(cliente, 0.01)
+
+    def test_rechaza_cobro_directo_del_pos_sin_modificar_estado(self):
+        cliente = self.cliente_credito(3000)
+        self.venta_fiada(cliente, 425)
+        producto = self.agregar(3750)
+        movimientos = [tuple(row) for row in db.get_movimientos_cliente(cliente)]
+        self.verificar_rechazo(
+            producto, "La venta supera el límite de crédito del cliente.",
+            cliente_id=cliente, medio_pago="Cuenta Corriente",
+        )
+        self.assertEqual([tuple(row) for row in db.get_movimientos_cliente(cliente)], movimientos)
+        self.assertEqual(db.get_saldo_cliente(cliente), 425)
+
+    def test_abono_y_anulacion_liberan_credito(self):
+        cliente = self.cliente_credito(1000)
+        primera = self.venta_fiada(cliente, 800)
+        with self.assertRaisesRegex(ValueError, "supera el límite"):
+            self.venta_fiada(cliente, 300)
+        db.registrar_pago_cliente(cliente, 100, medio_pago="Transferencia")
+        self.venta_fiada(cliente, 300)
+        self.assertEqual(db.get_saldo_cliente(cliente), 1000)
+        db.anular_venta(primera, motivo="Prueba de anulación")
+        self.assertEqual(db.get_saldo_cliente(cliente), 200)
+        self.venta_fiada(cliente, 800)
+        self.assertEqual(db.get_saldo_cliente(cliente), 1000)
+
+    def test_venta_de_contado_no_usa_credito_del_cliente(self):
+        cliente = self.cliente_credito(100)
+        self.venta_fiada(cliente, 100)
+        producto = self.agregar(500)
+        venta = self.cobrar(cliente_id=cliente, medio_pago="Efectivo", efectivo_recibido="500")
+        self.assertTrue(venta.location.startswith("/ticket/"))
+        self.assertEqual(self.estado(producto)[:3], ([100, 500], [0, 500], 4))
+        self.assertEqual(db.get_saldo_cliente(cliente), 100)
+
+    def test_considera_venta_historica_pendiente_sin_escribir_al_rechazar(self):
+        cliente = self.cliente_credito(1000)
+        db.q(
+            "INSERT INTO ventas (cliente_id, medio_pago, total) VALUES (?, 'Cuenta Corriente', 850)",
+            (cliente,), commit=True,
+        )
+        with self.assertRaisesRegex(ValueError, "supera el límite"):
+            self.venta_fiada(cliente, 200)
+        self.assertEqual(db.get_movimientos_cliente(cliente), [])
+        self.venta_fiada(cliente, 150)
+        db.reconciliar_cc_clientes_desde_ventas()
+        db.reconciliar_cc_clientes_desde_ventas()
+        self.assertEqual(db.get_saldo_cliente(cliente), 1000)
+        self.assertEqual(len(db.get_movimientos_cliente(cliente)), 2)
+
+    def test_ventas_concurrentes_disputan_el_mismo_credito(self):
+        cliente = self.cliente_credito(1000)
+        clientes = [self.nueva_sesion(), self.nueva_sesion()]
+        productos = [self.agregar(600, client=client) for client in clientes]
+        revisiones = [self.carrito(client)["revision"] for client in clientes]
+        barrera = Barrier(2)
+
+        def confirmar(client, revision):
+            barrera.wait(timeout=5)
+            return client.post("/venta/finalizar", data={
+                "cart_revision": revision, "cliente_id": cliente, "medio_pago": "Cuenta Corriente",
+            }).location
+
+        with ThreadPoolExecutor(max_workers=2) as grupo:
+            futuros = [grupo.submit(confirmar, client, revision)
+                       for client, revision in zip(clientes, revisiones)]
+            destinos = [futuro.result(timeout=10) for futuro in futuros]
+        self.assertEqual(sorted(destinos), ["/punto-venta", "/ticket/1"])
+        for producto, destino in zip(productos, destinos):
+            ventas, caja, stock, _, detalles = self.estado(producto)
+            self.assertEqual((ventas, caja, detalles), ([600], [0], 1))
+            self.assertEqual(stock, 4 if destino == "/ticket/1" else 5)
+        self.assertEqual(db.get_saldo_cliente(cliente), 600)
+        self.assertEqual(len(db.get_movimientos_cliente(cliente)), 1)

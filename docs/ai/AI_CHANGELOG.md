@@ -2,6 +2,17 @@
 
 Registro de avances hechos por Codex, Copilot, Gemini o ChatGPT.
 
+## 2026-12-16 — Codex — fix/limite-credito
+
+- Issue #210. Las ventas a cuenta corriente verifican el saldo vigente y el
+  total a financiar dentro de la transacción de venta. El límite cero habilita
+  crédito sin tope y alcanzar el límite exacto está permitido.
+- La verificación incluye ventas activas pendientes de conciliación. La deuda
+  de una venta nueva se guarda con el ticket, el stock y la caja. Al rechazar
+  el cobro se conserva el carrito y no se registra ningún cargo.
+- La conciliación se serializa con las ventas y las anulaciones. El cálculo
+  conserva el efecto de los abonos y las compensaciones por anulación.
+
 ## 2026-12-16 — Codex — fix/gastos-validacion
 
 - Issue #211. El POS de gastos valida montos positivos y finitos y fechas
