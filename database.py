@@ -3772,13 +3772,13 @@ def update_cliente(cid, data):
     )
 
 
-def get_saldo_cliente(cid):
+def get_saldo_cliente(cid, *, conn=None, en_decimal=False):
     """Calcula saldo de cuenta corriente del cliente."""
     movimientos = q(
         "SELECT debe, haber FROM cc_clientes_mov WHERE cliente_id=? AND COALESCE(anulado, 0)=0",
-        (cid,),
+        (cid,), conn=conn,
     )
-    return calcular_saldo_cliente_desde_movimientos(movimientos)
+    return calcular_saldo_cliente_desde_movimientos(movimientos, en_decimal=en_decimal)
 
 
 def get_movimientos_cliente(cid, limit=50):
@@ -3810,6 +3810,7 @@ def agregar_movimiento_cliente(
     medio_pago='',
     caja_movimiento_id=None,
     movimiento_origen_id=None,
+    *, conn=None,
 ):
     """Agrega un movimiento a la cuenta corriente del cliente."""
     if not fecha:
@@ -3833,7 +3834,7 @@ def agregar_movimiento_cliente(
             movimiento_origen_id,
         ),
         fetchall=False,
-        commit=True
+        commit=True, conn=conn,
     )
 
 
@@ -3975,34 +3976,44 @@ def anular_movimiento_cliente(mid, motivo, usuario='', rol=''):
     return get_movimiento_cliente(mid)
 
 
-def reconciliar_cc_clientes_desde_ventas():
-    """Crea movimientos faltantes para ventas en cuenta corriente ya registradas."""
-    ventas_pendientes = q(
-        """
+def _ventas_cc_pendientes(conn, cliente_id=None):
+    filtro_cliente = " AND v.cliente_id = ?" if cliente_id is not None else ""
+    params = (cliente_id,) if cliente_id is not None else ()
+    return conn.execute(
+        f"""
         SELECT v.id, v.cliente_id, v.fecha, v.numero_ticket, v.total
         FROM ventas v
-        LEFT JOIN cc_clientes_mov m
-               ON m.venta_id = v.id
-              AND COALESCE(m.anulado, 0)=0
-              AND LOWER(m.tipo)=LOWER('Venta')
+        LEFT JOIN cc_clientes_mov m ON m.venta_id = v.id
+          AND COALESCE(m.anulado, 0) = 0 AND LOWER(m.tipo) = 'venta'
         WHERE v.cliente_id > 0
           AND COALESCE(v.anulada, 0) = 0
-          AND LOWER(v.medio_pago) = LOWER('Cuenta Corriente')
-          AND m.id IS NULL
+          AND LOWER(TRIM(v.medio_pago)) = 'cuenta corriente'
+          AND m.id IS NULL{filtro_cliente}
         ORDER BY v.id
-        """
+        """,
+        params,
+    ).fetchall()
+
+
+def _registrar_deuda_venta(conn, venta_id, cliente_id, numero_ticket, fecha, total):
+    agregar_movimiento_cliente(
+        cliente_id, "Venta", f"TCK-{numero_ticket}", debe=total,
+        observaciones="Movimiento generado automaticamente desde venta en cuenta corriente.",
+        fecha=fecha, venta_id=venta_id, conn=conn,
     )
-    for venta in ventas_pendientes:
-        agregar_movimiento_cliente(
-            venta["cliente_id"],
-            "Venta",
-            f"TCK-{venta['numero_ticket']}",
-            debe=float(venta["total"] or 0),
-            haber=0,
-            observaciones="Movimiento generado automaticamente desde venta en cuenta corriente.",
-            fecha=venta["fecha"],
-            venta_id=venta["id"],
-        )
+
+
+def reconciliar_cc_clientes_desde_ventas():
+    """Crea movimientos faltantes para ventas en cuenta corriente ya registradas."""
+    with closing(get_conn()) as conn:
+        if not _ventas_cc_pendientes(conn):
+            return
+    with write_transaction() as conn:
+        for venta in _ventas_cc_pendientes(conn):
+            _registrar_deuda_venta(
+                conn, venta["id"], venta["cliente_id"], venta["numero_ticket"],
+                venta["fecha"], venta["total"],
+            )
 
 
 def get_historial_ventas_cliente(cid, limit=20):
@@ -4603,6 +4614,26 @@ def _centavos_venta(valor, campo):
     return int(importe_en_centavos * 100)
 
 
+def _validar_limite_credito(conn, cliente_id, total_centavos):
+    cliente = q("SELECT limite_credito FROM clientes WHERE id=?", (cliente_id,), fetchone=True, conn=conn)
+    if not cliente:
+        raise ValueError("Seleccioná un cliente válido para vender en cuenta corriente.")
+
+    try:
+        limite = Decimal(str(cliente["limite_credito"] or 0))
+        if limite == 0:
+            return
+        deuda = get_saldo_cliente(cliente_id, conn=conn, en_decimal=True)
+        deuda += sum(Decimal(str(venta["total"] or 0)) for venta in _ventas_cc_pendientes(conn, cliente_id))
+        saldo_final = deuda + total_centavos * _CENTAVO
+        if not limite.is_finite() or not saldo_final.is_finite():
+            raise InvalidOperation
+    except InvalidOperation as exc:
+        raise ValueError("Revisá el saldo y el límite de crédito del cliente.") from exc
+    if saldo_final > limite:
+        raise ValueError("La venta supera el límite de crédito del cliente.")
+
+
 def crear_venta(items, cliente_nombre, medio_pago, descuento_adicional, vendedor, cliente_id=0, temporada='', interes_financiacion=0, *, caja_id=None, efectivo_recibido=None, conn=None):
     """Crea una venta con detalle y descuenta stock en la misma transaccion."""
     from services import inventory
@@ -4632,6 +4663,9 @@ def crear_venta(items, cliente_nombre, medio_pago, descuento_adicional, vendedor
         caja = get_caja_abierta(cursor=c)
         if caja_id is not None and (not caja or caja["id"] != caja_id):
             raise ValueError("La caja del turno cambió. Revisá la caja abierta antes de volver a cobrar.")
+        en_cuenta_corriente = str(medio_pago or "").strip().lower() == "cuenta corriente"
+        if en_cuenta_corriente:
+            _validar_limite_credito(venta_conn, cliente_id, total_centavos)
         numero_ticket = _next_ticket(c)
         ahora = datetime.now()
         fecha = ahora.strftime('%Y-%m-%d')
@@ -4679,6 +4713,8 @@ def crear_venta(items, cliente_nombre, medio_pago, descuento_adicional, vendedor
                  item.get('descuento', 0), item.get('subtotal', 0))
             )
 
+        if en_cuenta_corriente:
+            _registrar_deuda_venta(venta_conn, venta_id, cliente_id, numero_ticket, fecha, total)
         return venta_id
 
 
