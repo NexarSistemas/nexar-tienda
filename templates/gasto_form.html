@@ -56,15 +56,16 @@
                         </div>
                         <div class="col-12">
                             <label class="form-label">Proveedor / Beneficiario</label>
+                            {% set proveedor_id_enviado = form_data.get("proveedor_id") if gasto_form else none %}
                             {% set proveedor_actual = form_data.proveedor if form_data and form_data.proveedor else '' %}
                             {% set proveedor_en_lista = proveedores | selectattr('nombre', 'equalto', proveedor_actual) | list | length > 0 %}
                             <select name="proveedor_id" {% if errores.get("proveedor_id") %}aria-invalid="true" aria-describedby="proveedor_id-error"{% endif %} id="proveedor_id" class="form-select{% if errores.get("proveedor_id") %} is-invalid{% endif %}">
                                 <option value="">Sin proveedor</option>
-                                {% if proveedor_actual and not proveedor_en_lista %}
+                                {% if proveedor_id_enviado is none and proveedor_actual and not proveedor_en_lista %}
                                 <option value="" selected>{{ proveedor_actual }} (actual)</option>
                                 {% endif %}
                                 {% for proveedor in proveedores %}
-                                <option value="{{ proveedor.id }}" {% if proveedor_actual == proveedor.nombre %}selected{% endif %}>{{ proveedor.nombre }}</option>
+                                <option value="{{ proveedor.id }}" {% if proveedor_id_enviado == (proveedor.id | string) or (proveedor_id_enviado is none and proveedor_actual == proveedor.nombre) %}selected{% endif %}>{{ proveedor.nombre }}</option>
                                 {% endfor %}
                                 <option value="__nuevo__">+ Crear nuevo proveedor</option>
                             </select>

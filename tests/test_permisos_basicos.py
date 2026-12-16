@@ -112,6 +112,49 @@ class PermisosBasicosTests(unittest.TestCase):
     def _login_encargado(self):
         self._set_session_user(self.encargado_id, "encargado", "Encargado", "Encargado Test")
 
+    def _post_gasto(self, **datos):
+        with self.app.test_request_context("/gastos/nuevo", method="POST", data={
+            "fecha": "2026-05-19", "monto": "150", "medio_pago": "Transferencia", **datos,
+        }):
+            self._login_admin()
+            return self.routes_main.gasto_nuevo()
+
+    def test_gasto_conserva_proveedor_existente_despues_de_un_rechazo(self):
+        import re
+
+        # La opción se identifica por ID incluso si otro proveedor tiene el mismo nombre.
+        duplicado = self.database.add_proveedor({"nombre": "Proveedor Permisos"})
+        proveedor_id = str(duplicado)
+        for invalido, campo in (({"monto": "-150"}, "monto"), ({"fecha": "2026-02-30"}, "fecha")):
+            with self.subTest(campo=campo):
+                antes = [len(self.database.q(f"SELECT id FROM {tabla}")) for tabla in
+                         ("gastos", "proveedores", "caja_movimientos", "auditoria")]
+                html, status = self._post_gasto(proveedor_id=proveedor_id, **invalido)
+                self.assertEqual(status, 400)
+                self.assertIn(f'id="{campo}-error"', html)
+                opciones = html.split('id="proveedor_id"', 1)[1].split("</select>", 1)[0]
+                seleccionados = re.findall(r'<option value="([^"]*)"\s+selected>', opciones)
+                self.assertEqual(seleccionados, [proveedor_id])
+                self.assertEqual(antes, [len(self.database.q(f"SELECT id FROM {tabla}")) for tabla in
+                                        ("gastos", "proveedores", "caja_movimientos", "auditoria")])
+                response = self._post_gasto(proveedor_id=seleccionados[0])
+                self.assertEqual(response.status_code, 302)
+                gasto = self.database.q("SELECT proveedor FROM gastos ORDER BY id DESC", fetchone=True)
+                self.assertEqual(gasto["proveedor"], "Proveedor Permisos")
+
+    def test_gasto_permite_proveedor_nuevo_o_ninguno(self):
+        nombre = "Proveedor ficticio del gasto"
+        _, status = self._post_gasto(proveedor_id="__nuevo__", proveedor_nuevo=nombre, monto="-1")
+        self.assertEqual(status, 400)
+        self.assertIsNone(self.database.q("SELECT id FROM proveedores WHERE nombre=?", (nombre,), fetchone=True))
+        self.assertEqual(self.database.q("SELECT id FROM gastos"), [])
+        self.assertEqual(self.database.q("SELECT id FROM caja_movimientos"), [])
+        self.assertEqual(self._post_gasto(proveedor_id="__nuevo__", proveedor_nuevo=nombre).status_code, 302)
+        self.assertEqual(self._post_gasto(proveedor_id="").status_code, 302)
+        filas = self.database.q("SELECT proveedor FROM gastos ORDER BY id")
+        self.assertEqual([fila["proveedor"] for fila in filas], [nombre, ""])
+        self.assertEqual(len(self.database.q("SELECT id FROM proveedores WHERE nombre=?", (nombre,))), 1)
+
     def _crear_venta_fiada(self, total=300, fecha="2026-05-19"):
         venta_id = self.database.crear_venta(
             [
