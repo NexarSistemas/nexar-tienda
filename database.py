@@ -15,6 +15,7 @@ import hashlib
 import json
 import unicodedata
 from datetime import datetime, date, timedelta
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -4559,11 +4560,50 @@ def get_venta_detalle(vid):
 
 
 MOVIMIENTO_VENTA_POS = "VENTA_POS"
+# Mayor entero seguro en JavaScript, para operar en centavos en el navegador.
+_MAX_CENTAVOS_VENTA = 2**53 - 1
+_CENTAVO = Decimal("0.01")
 
 
-def crear_venta(items, cliente_nombre, medio_pago, descuento_adicional, vendedor, cliente_id=0, temporada='', interes_financiacion=0, *, caja_id=None):
+def _centavos_venta(valor, campo):
+    error = f"{campo} debe ser un importe válido de hasta dos decimales."
+    texto = str(valor)
+    if "_" in texto:
+        raise ValueError(error)
+    try:
+        importe = Decimal(texto)
+    except InvalidOperation as exc:
+        raise ValueError(error) from exc
+    if not importe.is_finite() or not 0 <= importe <= _MAX_CENTAVOS_VENTA * _CENTAVO:
+        raise ValueError(error)
+    importe_en_centavos = importe.quantize(_CENTAVO)
+    if importe != importe_en_centavos:
+        raise ValueError(error)
+    return int(importe_en_centavos * 100)
+
+
+def crear_venta(items, cliente_nombre, medio_pago, descuento_adicional, vendedor, cliente_id=0, temporada='', interes_financiacion=0, *, caja_id=None, efectivo_recibido=None):
     """Crea una venta con detalle y descuenta stock en la misma transaccion."""
     from services import inventory
+
+    subtotal_centavos = sum(_centavos_venta(item.get('subtotal', 0), "El subtotal") for item in items)
+    descuento_centavos = _centavos_venta(descuento_adicional, "El descuento")
+    interes_centavos = _centavos_venta(interes_financiacion, "El interés")
+    if descuento_centavos > subtotal_centavos:
+        raise ValueError("El descuento supera el subtotal.")
+    total_centavos = subtotal_centavos - descuento_centavos + interes_centavos
+    if max(subtotal_centavos, total_centavos) > _MAX_CENTAVOS_VENTA:
+        raise ValueError("El importe del carrito supera el máximo admitido.")
+    # El formulario POS siempre declara el recibido. Los usos internos pueden omitirlo.
+    if medio_pago == "Efectivo" and efectivo_recibido is not None:
+        recibido_centavos = _centavos_venta(efectivo_recibido, "El efectivo recibido")
+        if recibido_centavos < total_centavos:
+            raise ValueError("El efectivo recibido es menor que el total.")
+
+    subtotal = subtotal_centavos / 100
+    descuento_adicional = descuento_centavos / 100
+    interes_financiacion = interes_centavos / 100
+    total = total_centavos / 100
 
     conn = get_conn()
     try:
@@ -4576,9 +4616,6 @@ def crear_venta(items, cliente_nombre, medio_pago, descuento_adicional, vendedor
         ahora = datetime.now()
         fecha = ahora.strftime('%Y-%m-%d')
         hora = ahora.strftime('%H:%M:%S')
-
-        subtotal = sum(item.get('subtotal', 0) for item in items)
-        total = subtotal - descuento_adicional + interes_financiacion
 
         c.execute(
             """INSERT INTO ventas

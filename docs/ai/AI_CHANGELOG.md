@@ -2,6 +2,15 @@
 
 Registro de avances hechos por Codex, Copilot, Gemini o ChatGPT.
 
+## 2026-12-16 — Codex — fix/pos-validacion-cobros
+
+- Issue #206. El POS valida descuentos y efectivo en centavos. Flask toma el
+  subtotal del carrito de sesión y SQLite solo registra la venta si los importes
+  son válidos. Un descuento igual al subtotal sigue permitiendo vender a $0.
+- El efectivo recibido debe cubrir el total. Caja registra el total de la venta
+  y conserva la vinculación al turno. Los demás medios siguen registrando
+  la vinculación con un movimiento de $0.
+
 ## 2026-12-16 — Codex — fix/caja-separacion-turnos
 
 - Issue #204. El cobro registra la referencia de venta en un movimiento de la

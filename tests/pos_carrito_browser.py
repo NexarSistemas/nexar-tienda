@@ -178,9 +178,41 @@ def run_pos():
             assert len(requests) == request_count
             expect(rows).to_have_count(4)
 
-            page.locator("#dtoAdicionalInput").fill("25")
+            descuento = page.locator("#dtoAdicionalInput")
+            recibido = page.locator("#recibidoInput")
             expect(page.locator("#dispSubtotal")).to_have_text("$1.900,00")
+
+            descuento.fill("1901")
+            expect(page.locator("#dispTotal")).to_have_text("—")
+            checkout.click()
+            expect(page.get_by_text("El descuento supera el subtotal.")).to_be_visible()
+            expect(rows).to_have_count(4)
+            descuento.fill("1900")
+            expect(page.locator("#dispTotal")).to_have_text("$0,00")
+
+            descuento.fill("25")
             expect(page.locator("#dispTotal")).to_have_text("$1.875,00")
+            recibido.fill("100")
+            checkout.click()
+            expect(page.get_by_text("El efectivo recibido es menor que el total.")).to_be_visible()
+            expect(rows).to_have_count(4)
+            csrf = page.locator("#form-venta [name=csrf_token]").input_value()
+            for campos in (
+                {"descuento_adicional": "1901", "efectivo_recibido": "0"},
+                {"descuento_adicional": "25", "efectivo_recibido": "100", "total": "100"},
+            ):
+                response = page.request.post(base + "/venta/finalizar", form={
+                    "csrf_token": csrf, "medio_pago": "Efectivo", **campos,
+                }, max_redirects=0)
+                assert response.status == 302
+                assert response.headers["location"] == "/punto-venta"
+            assert db.q("SELECT * FROM ventas") == []
+            assert db.q("SELECT * FROM caja_movimientos") == []
+
+            recibido.fill("1875")
+            expect(page.locator("#dispVuelto")).to_have_text("$0,00")
+            recibido.fill("1900")
+            expect(page.locator("#dispVuelto")).to_have_text("$25,00")
             checkout.click()
             page.wait_for_url("**/ticket/*")
             expect(page.locator("body")).to_contain_text("Taza Aurora")

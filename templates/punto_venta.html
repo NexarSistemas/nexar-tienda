@@ -127,7 +127,6 @@
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <input type="hidden" name="cliente_nombre" id="clienteNombre">
       <input type="hidden" name="medio_pago" id="medioPago" value="Efectivo">
-      <input type="hidden" name="descuento_adicional" id="descuentoAdicional" value="0">
 
       <div class="pv-header">
         <i class="fas fa-receipt me-2"></i>Cobro
@@ -168,7 +167,7 @@
 
         <div class="mb-3">
           <label class="text-white-50" style="font-size:.78rem;font-weight:600">DESCUENTO ADICIONAL ($)</label>
-          <input type="number" id="dtoAdicionalInput" class="form-control form-control-sm" value="0" min="0" step="0.01">
+          <input type="number" id="dtoAdicionalInput" name="descuento_adicional" class="form-control form-control-sm" value="0" min="0" step="0.01">
           <small class="text-white-50">Se descuenta del total final del ticket.</small>
         </div>
       </div>
@@ -189,7 +188,7 @@
         <div class="row mt-3 align-items-center" id="cashPanel">
           <div class="col-6">
             <label class="text-white-50" style="font-size:.78rem">RECIBIDO ($)</label>
-            <input type="number" id="recibidoInput" class="form-control" value="0" min="0" step="0.01">
+            <input type="number" id="recibidoInput" name="efectivo_recibido" class="form-control" value="0" min="0" step="0.01">
           </div>
           <div class="col-6">
             <label class="text-white-50" style="font-size:.78rem">VUELTO</label>
@@ -237,7 +236,6 @@ document.addEventListener('DOMContentLoaded', function () {
   const clienteSel = document.getElementById('clienteSel');
   const clienteNombre = document.getElementById('clienteNombre');
   const medioPago = document.getElementById('medioPago');
-  const descuentoAdicional = document.getElementById('descuentoAdicional');
   const dtoAdicionalInput = document.getElementById('dtoAdicionalInput');
   const recibidoInput = document.getElementById('recibidoInput');
   const dispSubtotal = document.getElementById('dispSubtotal');
@@ -522,24 +520,43 @@ document.addEventListener('DOMContentLoaded', function () {
     `).join('');
   }
 
-  function updateTotals() {
-    const subtotal = cart.reduce((acc, item) => acc + parseFloat(item.subtotal || 0), 0);
-    const descuento = Math.max(0, parseFloat(dtoAdicionalInput.value || 0));
-    const total = Math.max(0, subtotal - descuento);
-
-    descuentoAdicional.value = descuento.toFixed(2);
-    dispSubtotal.textContent = '$' + formatNum(subtotal);
-    dispDescuento.textContent = '$' + formatNum(descuento);
-    dispTotal.textContent = '$' + formatNum(total);
-    calcVuelto();
+  function centavos(importe) {
+    const monto = Math.round(importe * 100);
+    return importe >= 0 && Number.isSafeInteger(monto) && monto / 100 === importe ? monto : NaN;
   }
 
-  function calcVuelto() {
-    const total = cart.reduce((acc, item) => acc + parseFloat(item.subtotal || 0), 0) - Math.max(0, parseFloat(dtoAdicionalInput.value || 0));
-    const recibido = parseFloat(recibidoInput.value || 0);
-    const vuelto = recibido - Math.max(0, total);
-    dispVuelto.textContent = (vuelto >= 0 ? '$' : '-$') + formatNum(Math.abs(vuelto));
-    dispVuelto.style.color = vuelto >= 0 ? '#ffd54f' : '#ef9a9a';
+  function centavosInput(input) {
+    return input.validity.valid ? centavos(Number(input.value)) : NaN;
+  }
+
+  function updateTotals() {
+    const subtotal = cart.reduce((acc, item) => acc + centavos(item.subtotal), 0);
+    const descuento = centavosInput(dtoAdicionalInput);
+    const total = subtotal - descuento;
+    let error = '';
+    if (!Number.isSafeInteger(subtotal)) {
+      error = 'El importe del carrito no es válido.';
+    } else if (!Number.isSafeInteger(descuento)) {
+      error = 'El descuento debe ser un importe válido de hasta dos decimales.';
+    } else if (total < 0) {
+      error = 'El descuento supera el subtotal.';
+    }
+    dispSubtotal.textContent = Number.isSafeInteger(subtotal) ? '$' + formatNum(subtotal / 100) : '—';
+    dispDescuento.textContent = Number.isSafeInteger(descuento) ? '$' + formatNum(descuento / 100) : '—';
+    dispTotal.textContent = error ? '—' : '$' + formatNum(total / 100);
+    dispVuelto.textContent = '—';
+    if (error || medioPago.value !== 'Efectivo') {
+      return error;
+    }
+    const recibido = centavosInput(recibidoInput);
+    if (!Number.isSafeInteger(recibido)) {
+      return 'El efectivo recibido debe ser un importe válido de hasta dos decimales.';
+    }
+    if (recibido < total) {
+      return 'El efectivo recibido es menor que el total.';
+    }
+    dispVuelto.textContent = '$' + formatNum((recibido - total) / 100);
+    return '';
   }
 
   function setMedio(button) {
@@ -552,7 +569,7 @@ document.addEventListener('DOMContentLoaded', function () {
     if (!isCash) {
       recibidoInput.value = '0';
     }
-    calcVuelto();
+    updateTotals();
   }
 
   function removeItem(index) {
@@ -630,7 +647,7 @@ document.addEventListener('DOMContentLoaded', function () {
   });
 
   dtoAdicionalInput.addEventListener('input', updateTotals);
-  recibidoInput.addEventListener('input', calcVuelto);
+  recibidoInput.addEventListener('input', updateTotals);
   clienteSel.addEventListener('change', function () {
     clienteNombre.value = this.options[this.selectedIndex].text;
   });
@@ -711,8 +728,13 @@ document.addEventListener('DOMContentLoaded', function () {
       });
       return;
     }
+    const error = updateTotals();
+    if (error) {
+      event.preventDefault();
+      showAlert(error, 'warning');
+      return;
+    }
     clienteNombre.value = clienteSel.options[clienteSel.selectedIndex].text;
-    descuentoAdicional.value = Math.max(0, parseFloat(dtoAdicionalInput.value || 0)).toFixed(2);
     saleSubmitting = true;
     updateCartControls();
   });

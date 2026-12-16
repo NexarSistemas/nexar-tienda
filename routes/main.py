@@ -4107,9 +4107,9 @@ def venta_finalizar():
     temporada_nombre = temporada_actual["nombre"] if temporada_actual else ""
     try:
         venta_id = db.crear_venta(
-            cart, cliente_nombre, medio_pago, float(request.form.get("descuento_adicional", 0) or 0),
+            cart, cliente_nombre, medio_pago, request.form.get("descuento_adicional") or 0,
             session["user"]["username"], cliente_id=cliente_id, temporada=temporada_nombre,
-            caja_id=caja_actual["id"],
+            caja_id=caja_actual["id"], efectivo_recibido=request.form.get("efectivo_recibido") or 0,
         )
     except ValueError as exc:
         flash(str(exc), "warning")
