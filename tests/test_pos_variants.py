@@ -296,7 +296,7 @@ class PosVariantsTests(unittest.TestCase):
     def test_template_pos_no_resuelve_automaticamente_primera_coincidencia_ambigua(self):
         template = (PROJECT_ROOT / "templates" / "punto_venta.html").read_text(encoding="utf-8")
         buscar_inicio = template.index("async function buscarProducto()")
-        buscar_fin = template.index("async function confirmarItem()", buscar_inicio)
+        buscar_fin = template.index("function confirmarItem()", buscar_inicio)
         buscar_producto = template[buscar_inicio:buscar_fin]
 
         self.assertIn("exactResult.status === 'ambiguous'", buscar_producto)
