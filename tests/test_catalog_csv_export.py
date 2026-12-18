@@ -252,6 +252,19 @@ class CatalogCsvExportHttpTests(unittest.TestCase):
         self.assertIn(b"/MediaBox [ 0 0 595.2756 841.8898 ]", response.data)
         response.close()
 
+    def test_price_pdf_splits_oversized_description_without_losing_lines(self):
+        lines = [f"Linea {index:02}" for index in range(80)]
+        self.db.add_producto({"descripcion": "\n".join(lines), "categoria": "General", "tipo_unidad": "unidad", "unidad": "unidad", "stock_actual": 1, "precio_venta": 10})
+        with mock.patch.object(self.routes_main, "require_modulo"):
+            response = self._client("admin", "Administrador").get("/productos/exportar/pdf")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data.startswith(b"%PDF-"))
+        content = self._pdf_streams(response.data)
+        for line in lines:
+            self.assertEqual(content.count(line.encode()), 1, line)
+        self.assertGreater(content.count(b"Producto)"), 1)
+        response.close()
+
     def test_price_pdf_paginates_and_repeats_heading(self):
         for index in range(100):
             self.db.add_producto({"descripcion": f"Producto pagina {index:03}", "categoria": "General", "tipo_unidad": "unidad", "unidad": "unidad", "stock_actual": 1, "precio_venta": 10})

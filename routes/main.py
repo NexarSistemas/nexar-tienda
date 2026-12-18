@@ -6899,7 +6899,7 @@ def exportar_pdf():
     buffer = BytesIO()
     document = SimpleDocTemplate(buffer, pagesize=A4, leftMargin=36, rightMargin=36,
                                  topMargin=36, bottomMargin=36)
-    table = Table(data, colWidths=[85, 260, 70, A4[0] - 72 - 415], repeatRows=1)
+    table = Table(data, colWidths=[85, 260, 70, A4[0] - 72 - 415], repeatRows=1, splitInRow=1)
     table.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, 0), colors.lightgrey),
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
