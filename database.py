@@ -308,6 +308,7 @@ def _restrict_file(path):
 def get_conn():
     """Devuelve una conexiÃ³n SQLite con Row factory y claves forÃ¡neas activas."""
     conn = sqlite3.connect(DB_PATH)
+    conn.create_function("catalog_lower", 1, lambda value: str(value or "").lower(), deterministic=True)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
@@ -3338,21 +3339,15 @@ def build_productos_query(activo_only=True, search='', rubro=None, proveedor='',
         conds.append(rubro_cond)
         params += rubro_params
     if search:
-        conds.append(
-            "("
-            "productos.codigo_interno LIKE ? "
-            "OR productos.codigo_barras LIKE ? "
-            "OR productos.descripcion LIKE ? "
-            "OR productos.categoria LIKE ? "
-            "OR COALESCE(s.proveedor_habitual, '') LIKE ?"
-            ")"
-        )
-        params += [f'%{search}%'] * 5
+        fields = ("productos.codigo_interno", "productos.codigo_barras", "productos.descripcion",
+                  "productos.categoria", "s.proveedor_habitual")
+        conds.append("(" + " OR ".join(f"catalog_lower({field}) LIKE ?" for field in fields) + ")")
+        params += [f'%{search.lower()}%'] * len(fields)
     if proveedor:
-        conds.append("LOWER(COALESCE(s.proveedor_habitual, '')) = ?")
+        conds.append("TRIM(catalog_lower(s.proveedor_habitual)) = ?")
         params.append(str(proveedor).strip().lower())
     if categoria:
-        conds.append("LOWER(COALESCE(productos.categoria, '')) = ?")
+        conds.append("TRIM(catalog_lower(productos.categoria)) = ?")
         params.append(str(categoria).strip().lower())
     if conds:
         sql += " WHERE " + " AND ".join(conds)

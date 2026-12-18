@@ -254,6 +254,22 @@ class CatalogCsvExportHttpTests(unittest.TestCase):
         self.assertIn(b"/MediaBox [ 0 0 595.2756 841.8898 ]", response.data)
         response.close()
 
+    def test_pdf_matches_catalog_with_unicode_filters(self):
+        client = self._client("admin", "Administrador")
+        for proveedor, categoria in (("Ficticio \u00d1and\u00fa", "JARD\u00cdN"), ("Proveedor Sur", "Bazar")):
+            with self.subTest(proveedor=proveedor):
+                self.db.add_producto({"descripcion": "Mesa " + categoria, "categoria": categoria,
+                                      "proveedor_habitual": proveedor, "tipo_unidad": "unidad",
+                                      "unidad": "unidad", "stock_actual": 1, "precio_venta": 10})
+                filters = {"q": categoria.lower(), "categoria": categoria.lower(), "proveedor": proveedor}
+                with mock.patch.object(self.routes_main, "require_modulo"):
+                    response = client.get("/productos/exportar/pdf", query_string=filters)
+                self.assertEqual(response.status_code, 200)
+                content = self._pdf_streams(response.data)
+                self.assertIn(b"Mesa ", content)
+                self.assertNotIn(b"Mate exportable", content)
+                response.close()
+
     def test_price_pdf_splits_oversized_description_without_losing_lines(self):
         lines = [f"Linea {index:02}" for index in range(80)]
         self.db.add_producto({"descripcion": "\n".join(lines), "categoria": "General", "tipo_unidad": "unidad", "unidad": "unidad", "stock_actual": 1, "precio_venta": 10})
