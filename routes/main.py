@@ -19,6 +19,7 @@ import webbrowser
 from uuid import uuid4
 from contextlib import closing
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from functools import wraps
 from io import BytesIO, StringIO
 from pathlib import Path
@@ -384,6 +385,33 @@ def _parse_float_csv(value, field_name: str, row_number: int) -> float:
     return numero
 
 
+def _parse_importe_csv(texto: str, campo: str, fila: int, *, decimales: int, ejemplo: str) -> float:
+    error = f"Fila {fila}: {campo}"
+    ejemplo = f"Ejemplo válido: {ejemplo}."
+    if not texto:
+        raise ValueError(f"{error} es obligatorio. {ejemplo}")
+    formato = re.fullmatch(r"[+-]?([0-9]*)(?:[.,]([0-9]*))?", texto)
+    if not formato or not any(formato.groups()):
+        raise ValueError(f"{error} debe ser numérico, sin agrupación de miles. {ejemplo}")
+
+    entera, fraccion = formato.groups(default="")
+    # Un único separador entre dígitos puede representar un grupo de miles.
+    if len(fraccion) == 3 and len(entera) <= 3 and entera.lstrip("0"):
+        raise ValueError(f"{error} tiene un separador ambiguo. {ejemplo}")
+    if len(fraccion) > decimales:
+        raise ValueError(f"{error} admite hasta {decimales} decimales. {ejemplo}")
+
+    importe = Decimal(texto.replace(",", "."))
+    if not importe.is_finite():
+        raise ValueError(f"{error} debe ser finito. {ejemplo}")
+    if importe < 0:
+        raise ValueError(f"{error} no puede ser negativo. {ejemplo}")
+    numero = float(importe)
+    if not math.isfinite(numero):
+        raise ValueError(f"{error} excede el rango admitido. {ejemplo}")
+    return numero
+
+
 def _validar_fila_importacion_producto(row: dict[str, str], row_number: int, rubro_actual: str) -> dict[str, str] | None:
     normalized = {
         key: str(row.get(key, "") or "").strip()
@@ -394,8 +422,9 @@ def _validar_fila_importacion_producto(row: dict[str, str], row_number: int, rub
     if not normalized["descripcion"]:
         raise ValueError(f"Fila {row_number}: descripcion es obligatoria.")
 
-    costo = _parse_float_csv(normalized["costo"], "costo", row_number)
-    precio_venta = _parse_float_csv(normalized["precio_venta"], "precio_venta", row_number)
+    costo = _parse_importe_csv(normalized["costo"], "costo", row_number, decimales=6, ejemplo="12,345678")
+    precio_venta = _parse_importe_csv(normalized["precio_venta"], "precio_venta", row_number,
+                                     decimales=2, ejemplo="1234,56")
     stock_actual = _parse_float_csv(normalized["stock_actual"], "stock_actual", row_number)
 
     stock_minimo = 5.0
