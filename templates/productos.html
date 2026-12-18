@@ -370,12 +370,11 @@ document.addEventListener('DOMContentLoaded', function() {
 
     function updateTiendanubeExportLink() {
         const link = document.getElementById('tiendanube-export-link');
-        if (!link) return;
         const params = new URLSearchParams();
         if (searchInput.value.trim()) params.set('q', searchInput.value.trim());
         if (categoriaFilter.value.trim()) params.set('categoria', categoriaFilter.value.trim());
         if (proveedorFilter.value.trim()) params.set('proveedor', proveedorFilter.value.trim());
-        link.href = '{{ url_for("main.productos_exportar_tiendanube") }}' + (params.toString() ? '?' + params.toString() : '');
+        if (link) link.href = '{{ url_for("main.productos_exportar_tiendanube") }}' + (params.toString() ? '?' + params.toString() : '');
         const pdfLink = document.getElementById('pdf-export-link');
         if (pdfLink) pdfLink.href = '{{ url_for("exportar_pdf") }}' + (params.toString() ? '?' + params.toString() : '');
     }
