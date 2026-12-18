@@ -2,6 +2,12 @@
 
 Registro de avances hechos por Codex, Copilot, Gemini o ChatGPT.
 
+## 2026-12-17 — Codex — fix/csv-precision-monetaria
+
+- Issue #233. El CSV general valida costo y precio con Decimal antes de
+  convertirlos para guardarlos. Admite hasta seis decimales en costo y dos en
+  precio, y rechaza agrupaciones y separadores ambiguos con un ejemplo por campo.
+
 ## 2026-12-16 — Codex — fix/csv-separador-regional
 
 - Issue #231. El CSV general detecta coma o punto y coma por los encabezados,
