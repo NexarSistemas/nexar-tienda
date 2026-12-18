@@ -23,6 +23,12 @@ from decimal import Decimal
 from functools import wraps
 from io import BytesIO, StringIO
 from pathlib import Path
+from xml.sax.saxutils import escape
+
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 import database as db
 from flask import Blueprint, Response, abort, current_app, flash, has_request_context, jsonify, redirect, render_template, request, send_file, session, url_for
@@ -6870,9 +6876,41 @@ def exportar_excel():
 @admin_required
 def exportar_pdf():
     require_modulo("export")
-    rows = db.get_catalogo_export()
-    text = "\n".join(f'{r["codigo"]} - {r["descripcion"]} - $ {float(r["precio_venta"] or 0):.2f}' for r in rows)
-    return Response(text, headers={"Content-Disposition": "attachment; filename=lista_precios.txt"}, mimetype="text/plain")
+    cfg = db.get_config()
+    rows = db.iter_productos(
+        search=request.args.get("q", "").strip(),
+        categoria=request.args.get("categoria", "").strip(),
+        proveedor=request.args.get("proveedor", "").strip(),
+        rubro=get_rubro_actual(cfg),
+    )
+    styles = getSampleStyleSheet()
+    cell_style = styles["BodyText"]
+    cell_style.fontSize = 9
+    cell_style.leading = 11
+    def cell(value):
+        return Paragraph(escape(str(value or "")).replace("\n", "<br/>"), cell_style)
+
+    data = [[cell(value) for value in ("Código", "Producto", "Unidad", "Precio")]]
+    for batch in rows:
+        for row in batch:
+            data.append([cell(row["codigo_interno"]), cell(row["descripcion"]),
+                         cell(row["unidad"] or row["tipo_unidad"]),
+                         cell(f'$ {float(row["precio_venta"] or 0):.2f}')])
+    buffer = BytesIO()
+    document = SimpleDocTemplate(buffer, pagesize=A4, leftMargin=36, rightMargin=36,
+                                 topMargin=36, bottomMargin=36)
+    table = Table(data, colWidths=[85, 260, 70, A4[0] - 72 - 415], repeatRows=1)
+    table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.lightgrey),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LINEBELOW", (0, 0), (-1, 0), 0.5, colors.grey),
+    ]))
+    document.build([Paragraph("Lista de precios", styles["Title"]),
+                    cell(cfg.get("nombre_negocio") or "Nexar Comercio"),
+                    cell(datetime.now().strftime("%d/%m/%Y")), Spacer(1, 12), table])
+    buffer.seek(0)
+    return send_file(buffer, mimetype="application/pdf", as_attachment=True,
+                     download_name="lista_precios.pdf")
 
 
 @main_bp.route("/ayuda", methods=["GET", "POST"])
