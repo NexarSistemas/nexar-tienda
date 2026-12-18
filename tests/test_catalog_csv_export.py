@@ -1,6 +1,8 @@
 import base64
 import csv
 import re
+import shutil
+import subprocess
 import zlib
 import importlib
 import io
@@ -275,6 +277,24 @@ class CatalogCsvExportHttpTests(unittest.TestCase):
         self.assertIn(b"Producto pagina 099", content)
         self.assertGreater(content.count(b"Producto)"), 1)
         response.close()
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js requerido para ejecutar JavaScript")
+    def test_pdf_filter_updates_with_and_without_tiendanube(self):
+        script = r"""
+const source = require('fs').readFileSync('templates/productos.html', 'utf8');
+let fn = source.match(/function updateTiendanubeExportLink\(\) \{[\s\S]*?\n    \}/)[0];
+fn = fn.replace(/\{\{ url_for\("main\.productos_exportar_tiendanube"\) \}\}/g, '/tiendanube')
+       .replace(/\{\{ url_for\("exportar_pdf"\) \}\}/g, '/pdf');
+for (const enabled of [false, true]) {
+    const pdf = {}, tienda = enabled ? {} : null;
+    const document = {getElementById: id => id === 'pdf-export-link' ? pdf : tienda};
+    const searchInput = {value: 'mate'}, categoriaFilter = {value: 'Ropa'}, proveedorFilter = {value: 'Uno'};
+    eval(fn + '\nupdateTiendanubeExportLink();');
+    const query = '?q=mate&categoria=Ropa&proveedor=Uno';
+    if (pdf.href !== '/pdf' + query || (tienda && tienda.href !== '/tiendanube' + query)) process.exit(1);
+}
+"""
+        subprocess.run([shutil.which("node"), "-e", script], check=True, cwd=Path(__file__).resolve().parent.parent)
 
     def test_product_list_tiendanube_options_follow_configuration(self):
         client = self._client("admin", "Administrador")
