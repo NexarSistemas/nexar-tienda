@@ -282,6 +282,9 @@ if __name__ == "__main__":
     try:
         import webview
 
+        if platform.system().lower() == "windows":
+            webview.settings["ALLOW_DOWNLOADS"] = True
+
         def install_linux_native_print(window):
             if platform.system().lower() != "linux":
                 return
