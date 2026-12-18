@@ -1,4 +1,7 @@
+import base64
 import csv
+import re
+import zlib
 import importlib
 import io
 import os
@@ -216,6 +219,61 @@ class CatalogCsvExportHttpTests(unittest.TestCase):
         self.assertIn("attachment; filename=catalogo_tiendanube_", response.headers["Content-Disposition"])
         self.assertTrue(response.data.startswith(b"\xef\xbb\xbf"))
         self.assertIn("Mate exportable", response.data.decode("utf-8-sig"))
+        response.close()
+
+    @staticmethod
+    def _pdf_streams(data):
+        streams = []
+        for encoded in re.findall(rb"stream\r?\n(.*?)endstream", data, re.S):
+            streams.append(zlib.decompress(base64.a85decode(encoded.strip(), adobe=True)))
+        return b"\n".join(streams)
+
+    def test_price_pdf_download_content_filters_and_permissions(self):
+        from licensing import permisos
+        self.db.set_config({"nombre_negocio": "Comercio Prueba"})
+        self.db.add_producto({"descripcion": "Producto oculto", "categoria": "Otra", "tipo_unidad": "unidad", "unidad": "unidad", "stock_actual": 1, "precio_venta": 77, "costo": 44})
+        inactive = self.db.add_producto({"descripcion": "Producto inactivo", "categoria": "Accesorios", "tipo_unidad": "unidad", "unidad": "unidad", "stock_actual": 1, "precio_venta": 99})
+        self.db.q("UPDATE productos SET activo=0 WHERE id=?", (inactive,), commit=True, fetchall=False)
+        self.assertEqual(self._client("vendedor", "Vendedor").get("/productos/exportar/pdf").status_code, 302)
+        admin = self._client("admin", "Administrador")
+        with mock.patch.object(permisos, "modulo_activo", return_value=False):
+            self.assertEqual(admin.get("/productos/exportar/pdf").status_code, 403)
+        with mock.patch.object(self.routes_main, "require_modulo"):
+            response = admin.get("/productos/exportar/pdf?categoria=Accesorios")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.mimetype, "application/pdf")
+        self.assertIn("filename=lista_precios.pdf", response.headers["Content-Disposition"])
+        self.assertTrue(response.data.startswith(b"%PDF-"))
+        content = self._pdf_streams(response.data)
+        for value in (b"Comercio Prueba", b"Mate exportable", b"PRD-0001", b"Unidad", b"5.00"):
+            self.assertIn(value, content)
+        for value in (b"Producto oculto", b"Producto inactivo", b"Costo", b"Proveedor"):
+            self.assertNotIn(value, content)
+        self.assertIn(b"/MediaBox [ 0 0 595.2756 841.8898 ]", response.data)
+        response.close()
+
+    def test_price_pdf_splits_oversized_description_without_losing_lines(self):
+        lines = [f"Linea {index:02}" for index in range(80)]
+        self.db.add_producto({"descripcion": "\n".join(lines), "categoria": "General", "tipo_unidad": "unidad", "unidad": "unidad", "stock_actual": 1, "precio_venta": 10})
+        with mock.patch.object(self.routes_main, "require_modulo"):
+            response = self._client("admin", "Administrador").get("/productos/exportar/pdf")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data.startswith(b"%PDF-"))
+        content = self._pdf_streams(response.data)
+        for line in lines:
+            self.assertEqual(content.count(line.encode()), 1, line)
+        self.assertGreater(content.count(b"Producto)"), 1)
+        response.close()
+
+    def test_price_pdf_paginates_and_repeats_heading(self):
+        for index in range(100):
+            self.db.add_producto({"descripcion": f"Producto pagina {index:03}", "categoria": "General", "tipo_unidad": "unidad", "unidad": "unidad", "stock_actual": 1, "precio_venta": 10})
+        with mock.patch.object(self.routes_main, "require_modulo"):
+            response = self._client("admin", "Administrador").get("/productos/exportar/pdf")
+        content = self._pdf_streams(response.data)
+        self.assertIn(b"Producto pagina 000", content)
+        self.assertIn(b"Producto pagina 099", content)
+        self.assertGreater(content.count(b"Producto)"), 1)
         response.close()
 
     def test_product_list_renders_tiendanube_export_link_when_export_is_enabled(self):

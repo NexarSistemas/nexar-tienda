@@ -45,7 +45,7 @@
                 </a>
             </li>
             <li>
-                <a class="dropdown-item" href="{{ url_for('exportar_pdf') }}">
+                <a class="dropdown-item" id="pdf-export-link" href="{{ url_for('exportar_pdf', q=buscar, categoria=categoria_filtro, proveedor=proveedor_filtro) }}">
                     <i class="fas fa-file-pdf me-2 text-danger"></i> Lista de precios (PDF)
                 </a>
             </li>
@@ -372,6 +372,8 @@ document.addEventListener('DOMContentLoaded', function() {
         if (categoriaFilter.value.trim()) params.set('categoria', categoriaFilter.value.trim());
         if (proveedorFilter.value.trim()) params.set('proveedor', proveedorFilter.value.trim());
         link.href = '{{ url_for("main.productos_exportar_tiendanube") }}' + (params.toString() ? '?' + params.toString() : '');
+        const pdfLink = document.getElementById('pdf-export-link');
+        if (pdfLink) pdfLink.href = '{{ url_for("exportar_pdf") }}' + (params.toString() ? '?' + params.toString() : '');
     }
 
     searchInput.addEventListener('keyup', function () { filterRows(); updateTiendanubeExportLink(); });
