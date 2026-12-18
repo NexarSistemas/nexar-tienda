@@ -3494,14 +3494,14 @@ def producto_permite_fraccionado(producto) -> bool:
         return False
 
 
-def validar_cantidad_producto(producto, cantidad, *, campo="cantidad") -> float:
-    """Restringe decimales a productos fraccionados y exige cantidad positiva."""
+def validar_cantidad_producto(producto, cantidad, *, campo="cantidad", permitir_cero=False) -> float:
+    """Restringe decimales a productos fraccionados y valida el mínimo permitido."""
     try:
         cantidad_num = float(cantidad or 0)
     except (TypeError, ValueError):
         raise ValueError(f"La {campo} es invalida.")
-    if cantidad_num <= 0:
-        raise ValueError(f"La {campo} debe ser mayor a 0.")
+    if cantidad_num < 0 or (cantidad_num == 0 and not permitir_cero):
+        raise ValueError(f"La {campo} debe ser mayor o igual a 0." if permitir_cero else f"La {campo} debe ser mayor a 0.")
     if not producto_permite_fraccionado(producto):
         if not cantidad_num.is_integer():
             raise ValueError(f"El producto {producto['descripcion']} solo permite cantidades enteras.")

@@ -2361,6 +2361,31 @@ class ProductVariantsTests(unittest.TestCase):
         self.assertEqual(items[variante_fallback]["costo"], 10.0)
         self.assertEqual(items[variante_fallback]["valor_stock"], 30.0)
 
+    def test_ajuste_stock_cero_negativo_y_positivo_en_ambos_modos(self):
+        for modo in ("legacy", "variante"):
+            with self.subTest(modo=modo):
+                producto_id = self._crear_producto(descripcion=f"Conteo {modo}", stock=12)
+                variante_id = None
+                if modo == "variante":
+                    variante_id = self._crear_variante(producto_id, stock_actual=12, stock_minimo=0, stock_maximo=20)
+                    self.inventory.activate_variant_stock_mode(producto_id, [{"variant_id": variante_id, "stock_actual": 12, "stock_minimo": 0, "stock_maximo": 20}])
+                url = f"/stock/{producto_id}/ajustar"
+                if variante_id:
+                    url += f"?variante_id={variante_id}"
+                with self.app.test_client() as client:
+                    self._login_admin(client)
+                    for cantidad in ("0", "-1", "3"):
+                        response = client.post(url, data={"csrf_token": "test-token", "stock_actual": cantidad, "stock_minimo": "0", "stock_maximo": "20", "motivo": f"Conteo {cantidad}"})
+                        self.assertEqual(response.status_code, 302)
+                        item = self.inventory.resolve_inventory_item(producto_id, variante_id)
+                        self.assertEqual(float(item["stock"]["stock_actual"]), 3 if cantidad == "3" else 0)
+                        if cantidad == "0":
+                            carrito = {"producto_id": producto_id, "cantidad": 1, "precio_unitario": 150, "costo_unitario": 100, "variante_id": variante_id, "stock_fuente": "variante" if variante_id else "producto"}
+                            with self.assertRaisesRegex(ValueError, "stock negativo"):
+                                self.database.crear_venta([carrito], "Mostrador", "Efectivo", 0, "admin")
+                movimientos = self.database.q("SELECT stock_anterior, stock_nuevo, motivo FROM stock_movimientos WHERE producto_id=? AND tipo='AJUSTE' ORDER BY id", (producto_id,))
+                self.assertEqual([(float(m["stock_anterior"]), float(m["stock_nuevo"]), m["motivo"]) for m in movimientos], [(12, 0, "Conteo 0"), (0, 3, "Conteo 3")])
+
     def test_stock_ajustar_limpia_value_error_de_limites_invalidos_sin_500(self):
         producto_id = self._crear_producto(descripcion="Ruta ajuste invalido", stock=4)
         with self.app.test_client() as client:
