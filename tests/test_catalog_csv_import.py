@@ -522,6 +522,7 @@ class CatalogImportHttpTests(unittest.TestCase):
         self.assertEqual(self.db.q("SELECT COUNT(*) AS total FROM catalog_import_plans", fetchone=True)["total"], 0)
 
     def test_product_list_keeps_both_csv_import_routes(self):
+        self.db.set_config({"tiendanube_opciones_habilitadas": "1"})
         response = self._client().get("/productos")
         self.assertEqual(response.status_code, 200)
         body = response.get_data(as_text=True)

@@ -49,20 +49,24 @@
                     <i class="fas fa-file-pdf me-2 text-danger"></i> Lista de precios (PDF)
                 </a>
             </li>
+            {% if get_config_valor("tiendanube_opciones_habilitadas", "0") == "1" %}
             <li>
                 <a class="dropdown-item" id="tiendanube-export-link" href="{{ url_for('main.productos_exportar_tiendanube', q=buscar, categoria=categoria_filtro, proveedor=proveedor_filtro) }}">
                     <i class="fas fa-file-csv me-2 text-primary"></i> CSV para Tiendanube
                 </a>
             </li>
+            {% endif %}
         </ul>
     </div>
     {% endif %}
     <a href="{{ url_for('productos_importar') }}" class="btn btn-sm btn-outline-secondary">
         <i class="fas fa-file-csv me-1"></i> Importar CSV Nexar
     </a>
+    {% if get_config_valor("tiendanube_opciones_habilitadas", "0") == "1" %}
     <a href="{{ url_for('productos_importar_tiendanube') }}" class="btn btn-sm btn-outline-secondary">
         <i class="fas fa-file-csv me-1"></i> Importar desde Tiendanube
     </a>
+    {% endif %}
     <a href="{{ url_for('productos_lote') }}" class="btn btn-sm btn-outline-primary">
         <i class="fas fa-table me-1"></i> Carga por lote
     </a>

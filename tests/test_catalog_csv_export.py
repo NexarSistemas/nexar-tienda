@@ -276,11 +276,19 @@ class CatalogCsvExportHttpTests(unittest.TestCase):
         self.assertGreater(content.count(b"Producto)"), 1)
         response.close()
 
-    def test_product_list_renders_tiendanube_export_link_when_export_is_enabled(self):
+    def test_product_list_tiendanube_options_follow_configuration(self):
+        client = self._client("admin", "Administrador")
         with mock.patch.object(self.app_module, "modulo_activo", return_value=True):
-            response = self._client("admin", "Administrador").get("/productos")
-        self.assertEqual(response.status_code, 200)
-        self.assertIn('href="/productos/exportar/tiendanube?', response.get_data(as_text=True))
+            for value, visible in ((None, False), ("1", True), ("0", False)):
+                with self.subTest(value=value):
+                    if value is not None:
+                        self.db.set_config({"tiendanube_opciones_habilitadas": value})
+                    response = client.get("/productos")
+                    self.assertEqual(response.status_code, 200)
+                    body = response.get_data(as_text=True)
+                    self.assertEqual('href="/productos/importar/tiendanube"' in body, visible)
+                    self.assertEqual('href="/productos/exportar/tiendanube?' in body, visible)
+                    self.assertIn('href="/productos/importar"', body)
 
 
 if __name__ == "__main__":
