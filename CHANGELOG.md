@@ -13,6 +13,13 @@ Todos los cambios importantes de este proyecto se documentan en este archivo.
 - Se validan los descuentos y el efectivo recibido en el POS (#206).
 - La importación CSV detecta duplicados y guarda el lote en una transacción (#207).
 - Se estabilizan las pruebas de activación y del actualizador para Windows y Linux simulados (#220).
+- Se protege la integridad de tickets extensos y se evita cobrar una revisión desactualizada del carrito (#202).
+- Se validan los gastos y se guardan sus efectos de forma atómica, conservando la selección de proveedor ante errores (#211).
+- Se respeta el límite de crédito disponible al confirmar ventas a cuenta (#210).
+- La importación CSV general admite coma o punto y coma como separador y rechaza importes monetarios ambiguos (#231, #233).
+- La lista de precios se descarga en PDF con los filtros del catálogo, incluidos proveedores y categorías con caracteres Unicode (#217, #244).
+- Se ocultan temporalmente las opciones de importación y exportación Tiendanube mediante configuración reversible (#234).
+- Se habilitan las descargas desde la ventana nativa de Windows (#235).
 
 ## [1.37.1] - 2026-12-15
 
