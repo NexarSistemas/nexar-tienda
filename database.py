@@ -4063,9 +4063,9 @@ def get_proveedores(activo_only=True, search=''):
     return q(sql, params)
 
 
-def get_proveedor(pid):
+def get_proveedor(pid, *, conn=None):
     """Devuelve un proveedor por ID."""
-    return q("SELECT * FROM proveedores WHERE id=?", (pid,), fetchone=True)
+    return q("SELECT * FROM proveedores WHERE id=?", (pid,), fetchone=True, conn=conn)
 
 
 def add_proveedor(data, *, conn=None):
@@ -4112,21 +4112,23 @@ def get_facturas_proveedor(proveedor_id):
     )
 
 
-def get_factura_proveedor(factura_id):
+def get_factura_proveedor(factura_id, *, conn=None):
     """Devuelve una factura de proveedor por ID."""
     return q(
         "SELECT * FROM facturas_proveedores WHERE id=?",
         (factura_id,),
         fetchone=True,
+        conn=conn,
     )
 
 
-def get_factura_por_compra(compra_id):
+def get_factura_por_compra(compra_id, *, conn=None):
     """Busca la factura comercial asociada a una compra."""
     return q(
         "SELECT * FROM facturas_proveedores WHERE compra_id=? AND COALESCE(anulada, 0)=0 ORDER BY id DESC LIMIT 1",
         (compra_id,),
         fetchone=True,
+        conn=conn,
     )
 
 
@@ -4192,26 +4194,28 @@ def actualizar_factura_proveedor(factura_id, numero_factura, fecha, fecha_vencim
     )
 
 
-def registrar_pago_factura_proveedor(factura_id, monto):
+def registrar_pago_factura_proveedor(factura_id, monto, *, proveedor_id=None):
     """Registra un pago parcial o total sobre una factura de proveedor."""
-    factura = get_factura_proveedor(factura_id)
-    if not factura:
-        raise ValueError("La factura indicada no existe.")
-    if int(factura["anulada"] or 0):
-        raise ValueError("No se puede registrar un pago sobre una factura anulada.")
-    monto = float(monto or 0)
-    if monto <= 0:
-        raise ValueError("El monto del pago debe ser mayor a cero.")
-    importe = float(factura["importe"] or 0)
-    pagado_actual = float(factura["pagado"] or 0)
-    nuevo_pagado = pagado_actual + monto
-    if nuevo_pagado > importe:
-        raise ValueError("El pago no puede superar el importe pendiente de la factura.")
-    q(
-        "UPDATE facturas_proveedores SET pagado=? WHERE id=?",
-        (nuevo_pagado, factura_id),
-        commit=True,
-    )
+    with write_transaction() as conn:
+        factura = get_factura_proveedor(factura_id, conn=conn)
+        if not factura:
+            raise ValueError("La factura indicada no existe.")
+        if proveedor_id is not None and int(factura["proveedor_id"]) != proveedor_id:
+            raise ValueError("La factura ya no pertenece al proveedor indicado.")
+        if int(factura["anulada"] or 0):
+            raise ValueError("No se puede registrar un pago sobre una factura anulada.")
+        monto = float(monto or 0)
+        if monto <= 0:
+            raise ValueError("El monto del pago debe ser mayor a cero.")
+        importe = float(factura["importe"] or 0)
+        pagado_actual = float(factura["pagado"] or 0)
+        nuevo_pagado = pagado_actual + monto
+        if nuevo_pagado > importe:
+            raise ValueError("El pago no puede superar el importe pendiente de la factura.")
+        conn.execute(
+            "UPDATE facturas_proveedores SET pagado=? WHERE id=?",
+            (nuevo_pagado, factura_id),
+        )
 
 
 def eliminar_factura_proveedor(factura_id):
@@ -4947,7 +4951,7 @@ def get_purchase_items(search='', limit=None):
     )
 
 
-def get_compra(cid):
+def get_compra(cid, *, conn=None):
     """Devuelve una compra por ID."""
     return q(
         """SELECT compras.*,
@@ -4984,6 +4988,7 @@ def get_compra(cid):
         WHERE compras.id=?""",
         (cid,),
         fetchone=True,
+        conn=conn,
     )
 
 
@@ -4992,9 +4997,9 @@ def get_detalle_compra(compra_id):
     return get_compra(compra_id)
 
 
-def actualizar_compra_basica(compra_id, proveedor_id, fecha, observaciones, condicion_pago=None, numero_remito=None, proveedor_nombre=None):
+def actualizar_compra_basica(compra_id, proveedor_id, fecha, observaciones, condicion_pago=None, numero_remito=None, proveedor_nombre=None, *, conn=None):
     """Actualiza solo metadatos seguros de la compra, sin tocar stock ni detalle."""
-    compra = get_compra(compra_id)
+    compra = get_compra(compra_id, conn=conn)
     if not compra:
         raise ValueError("La compra indicada no existe.")
 
@@ -5006,7 +5011,7 @@ def actualizar_compra_basica(compra_id, proveedor_id, fecha, observaciones, cond
     ):
         raise ValueError("No se puede modificar fecha o proveedor de una compra migrada a stock por variantes.")
     if proveedor_nombre is None:
-        proveedor = get_proveedor(proveedor_id) if proveedor_id > 0 else None
+        proveedor = get_proveedor(proveedor_id, conn=conn) if proveedor_id > 0 else None
         proveedor_nombre = proveedor["nombre"] if proveedor else ""
 
     q(
@@ -5022,12 +5027,13 @@ def actualizar_compra_basica(compra_id, proveedor_id, fecha, observaciones, cond
             compra_id,
         ),
         commit=True,
+        conn=conn,
     )
 
 
-def actualizar_factura_compra_basica(factura_id, numero_factura, fecha, fecha_vencimiento, observaciones, proveedor_id=None):
+def actualizar_factura_compra_basica(factura_id, numero_factura, fecha, fecha_vencimiento, observaciones, proveedor_id=None, *, conn=None):
     """Actualiza metadatos seguros de la factura asociada a una compra, sin tocar importe ni pagos."""
-    factura = get_factura_proveedor(factura_id)
+    factura = get_factura_proveedor(factura_id, conn=conn)
     if not factura:
         raise ValueError("La factura indicada no existe.")
 
@@ -5045,6 +5051,7 @@ def actualizar_factura_compra_basica(factura_id, numero_factura, fecha, fecha_ve
             factura_id,
         ),
         commit=True,
+        conn=conn,
     )
 
 

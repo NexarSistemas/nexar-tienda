@@ -42,10 +42,14 @@
                             </div>
                             <div class="col-md-6">
                                 <label class="form-label">Proveedor</label>
-                                <select class="form-select" name="proveedor_id" {% if factura_tiene_pagos %}disabled{% endif %}>
+                                <select class="form-select" name="proveedor_id" {% if factura_tiene_pagos %}disabled{% elif factura %}required{% endif %}>
+                                    {% if factura %}
+                                    <option value="" disabled {% if not factura_tiene_pagos and not compra.proveedor_id %}selected{% endif %}>- Seleccionar proveedor -</option>
+                                    {% else %}
                                     <option value="0">- Sin proveedor -</option>
+                                    {% endif %}
                                     {% for proveedor in proveedores %}
-                                    <option value="{{ proveedor.id }}" {% if compra.proveedor_id == proveedor.id %}selected{% endif %}>{{ proveedor.nombre }}</option>
+                                    <option value="{{ proveedor.id }}" {% if (factura.proveedor_id if factura_tiene_pagos else compra.proveedor_id) == proveedor.id %}selected{% endif %}>{{ proveedor.nombre }}</option>
                                     {% endfor %}
                                 </select>
                                 {% if factura_tiene_pagos %}

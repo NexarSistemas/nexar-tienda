@@ -2,6 +2,12 @@
 
 Registro de avances hechos por Codex, Copilot, Gemini o ChatGPT.
 
+## 2026-12-18 — Codex — fix/208-consistencia-compras-deuda
+
+- Issue #208. La edición de compras a cuenta requiere proveedor y guarda
+  la compra y su factura en una transacción. Los pagos registrados conservan
+  su proveedor y bloquean el traslado de deuda.
+
 ## 2026-12-17 — Codex — fix/csv-precision-monetaria
 
 - Issue #233. El CSV general valida costo y precio con Decimal antes de
