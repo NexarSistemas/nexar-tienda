@@ -17,7 +17,7 @@ import threading
 import platform
 import webbrowser
 from uuid import uuid4
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from functools import wraps
@@ -4591,45 +4591,58 @@ def compra_detalle(cid):
 @main_bp.route("/compras/<int:cid>/editar", methods=["GET", "POST"])
 @vendedor_forbidden
 def compra_editar(cid):
-    compra = db.get_compra(cid)
-    if not compra:
-        abort(404)
-    if int(compra["anulada"] or 0):
-        flash("No se puede editar una compra anulada.", "warning")
-        return redirect(url_for("compra_detalle", cid=cid))
+    es_edicion = request.method == "POST"
+    try:
+        with (db.write_transaction() if es_edicion else nullcontext()) as conn:
+            compra = db.get_compra(cid, conn=conn)
+            if not compra:
+                abort(404)
+            if int(compra["anulada"] or 0):
+                flash("No se puede editar una compra anulada.", "warning")
+                return redirect(url_for("compra_detalle", cid=cid))
 
-    factura = db.get_factura_por_compra(cid)
-    factura_tiene_pagos = bool(factura and float(factura["pagado"] or 0) > 0)
-    condicion_pago = "cuenta_corriente" if factura else "contado"
+            factura = db.get_factura_por_compra(cid, conn=conn)
+            factura_tiene_pagos = bool(factura and float(factura["pagado"] or 0) > 0)
+            condicion_pago = "cuenta_corriente" if factura else "contado"
+            if not es_edicion:
+                return render_template(
+                    "compra_editar.html",
+                    compra=compra,
+                    factura=factura,
+                    proveedores=db.get_proveedores(),
+                    condicion_pago=condicion_pago,
+                    factura_tiene_pagos=factura_tiene_pagos,
+                )
 
-    if request.method == "POST":
-        proveedor_actual_id = int(compra["proveedor_id"] or 0)
-        proveedor_nuevo_id = int(request.form.get("proveedor_id", proveedor_actual_id) or 0)
-        proveedor_nuevo = db.get_proveedor(proveedor_nuevo_id) if proveedor_nuevo_id > 0 else None
+            # La factura determina el proveedor de los pagos, incluso en compras históricas desasociadas.
+            proveedor_actual_id = int((factura if factura_tiene_pagos else compra)["proveedor_id"] or 0)
+            proveedor_nuevo_id = int(request.form.get("proveedor_id", proveedor_actual_id) or 0)
+            if factura and proveedor_nuevo_id <= 0:
+                raise ValueError("La compra a cuenta corriente requiere un proveedor.")
 
-        if proveedor_nuevo_id > 0 and not proveedor_nuevo:
-            flash("El proveedor seleccionado no existe.", "warning")
-            return redirect(url_for("main.compra_editar", cid=cid))
+            proveedor_nuevo = db.get_proveedor(proveedor_nuevo_id, conn=conn) if proveedor_nuevo_id > 0 else None
+            if proveedor_nuevo_id > 0 and not proveedor_nuevo:
+                raise ValueError("El proveedor seleccionado no existe.")
 
-        if factura_tiene_pagos and proveedor_nuevo_id != proveedor_actual_id:
-            flash("No se puede cambiar el proveedor porque la factura asociada ya registra pagos.", "warning")
-            proveedor_nuevo_id = proveedor_actual_id
-            proveedor_nuevo = db.get_proveedor(proveedor_actual_id) if proveedor_actual_id > 0 else None
+            proveedor_bloqueado = factura_tiene_pagos and proveedor_nuevo_id != proveedor_actual_id
+            if proveedor_bloqueado:
+                proveedor_nuevo_id = proveedor_actual_id
+                proveedor_nuevo = db.get_proveedor(proveedor_actual_id, conn=conn)
+                if not proveedor_nuevo:
+                    raise ValueError("El proveedor de la factura con pagos no existe.")
 
-        fecha = str(request.form.get("fecha", compra["fecha"] or "") or "").strip()
-        if not fecha:
-            flash("La fecha de la compra es obligatoria.", "warning")
-            return redirect(url_for("main.compra_editar", cid=cid))
+            fecha = str(request.form.get("fecha", compra["fecha"] or "") or "").strip()
+            if not fecha:
+                raise ValueError("La fecha de la compra es obligatoria.")
 
-        try:
             db.actualizar_compra_basica(
                 cid,
                 proveedor_nuevo_id,
                 fecha,
                 request.form.get("observaciones", compra["observaciones"] or ""),
-                condicion_pago=condicion_pago,
                 numero_remito=request.form.get("numero_remito", compra["numero_remito"] or ""),
                 proveedor_nombre=proveedor_nuevo["nombre"] if proveedor_nuevo else "",
+                conn=conn,
             )
             if factura:
                 db.actualizar_factura_compra_basica(
@@ -4638,23 +4651,21 @@ def compra_editar(cid):
                     request.form.get("fecha_factura", factura["fecha"] or fecha),
                     request.form.get("fecha_vencimiento", factura["fecha_vencimiento"] or ""),
                     request.form.get("observaciones_factura", factura["observaciones"] or ""),
-                    proveedor_id=proveedor_nuevo_id or int(factura["proveedor_id"] or 0),
+                    proveedor_id=proveedor_nuevo_id,
+                    conn=conn,
                 )
-        except ValueError as exc:
-            flash(str(exc), "warning")
-            return redirect(url_for("main.compra_editar", cid=cid))
+    except ValueError as exc:
+        flash(str(exc), "warning")
+        return redirect(url_for("main.compra_editar", cid=cid))
+    except sqlite3.Error:
+        current_app.logger.exception("No se pudo actualizar la compra %s.", cid)
+        flash("No se pudo guardar la edición de la compra.", "danger")
+        return redirect(url_for("main.compra_editar", cid=cid))
 
-        flash("Compra actualizada sin recalcular stock ni modificar el detalle.", "success")
-        return redirect(url_for("compra_detalle", cid=cid))
-
-    return render_template(
-        "compra_editar.html",
-        compra=compra,
-        factura=factura,
-        proveedores=db.get_proveedores(),
-        condicion_pago=condicion_pago,
-        factura_tiene_pagos=factura_tiene_pagos,
-    )
+    if proveedor_bloqueado:
+        flash("No se puede cambiar el proveedor porque la factura asociada ya registra pagos.", "warning")
+    flash("Compra actualizada sin recalcular stock ni modificar el detalle.", "success")
+    return redirect(url_for("compra_detalle", cid=cid))
 
 
 @main_bp.route("/compras/<int:cid>/eliminar", methods=["POST"])
@@ -5283,6 +5294,7 @@ def proveedor_factura_pagar(pid, factura_id):
         db.registrar_pago_factura_proveedor(
             factura_id,
             request.form.get("monto", 0),
+            proveedor_id=pid,
         )
         flash("Pago registrado correctamente.", "success")
     except ValueError as exc:

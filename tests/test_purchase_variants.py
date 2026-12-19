@@ -151,6 +151,137 @@ class PurchaseVariantsTests(unittest.TestCase):
             "observaciones": "",
         }
 
+    def _crear_compra_a_cuenta(self):
+        producto_id = self._crear_producto("Producto de prueba")
+        return self.database.add_compra_con_factura(
+            self._compra_data(producto_id, cantidad=3, costo_unitario=100),
+            {"condicion_pago": "cuenta_corriente", "numero_factura": "TEST-01"},
+        )
+
+    def test_alta_compra_a_cuenta_sin_proveedor_revierte_compra_y_stock(self):
+        producto_id = self._crear_producto("Alta sin proveedor", stock=2)
+        data = {
+            **self._compra_data(producto_id, costo_unitario=100),
+            "proveedor_id": "0",
+            "proveedor_nombre": "",
+            "condicion_pago": "cuenta_corriente",
+            "csrf_token": "test-token",
+        }
+        with self.app.test_client() as client:
+            self._login_admin(client)
+            response = client.post("/compras/nueva", data=data)
+
+        self.assertIn("open_compra=1", response.location)
+        self.assertEqual(self.database.q("SELECT id FROM compras"), [])
+        self.assertEqual(self.database.q("SELECT id FROM facturas_proveedores"), [])
+        self.assertEqual(self._stock_producto(producto_id), 2)
+
+    def test_edicion_compra_a_cuenta_rechaza_quitar_proveedor(self):
+        compra_id = self._crear_compra_a_cuenta()
+        url = f"/compras/{compra_id}/editar"
+        with self.app.test_client() as client:
+            self._login_admin(client)
+            pagina = client.get(url).get_data(as_text=True)
+            self.assertNotIn("- Sin proveedor -", pagina)
+            for pagado in (0, 100):
+                with self.subTest(pagado=pagado):
+                    factura = self.database.get_factura_por_compra(compra_id)
+                    if pagado:
+                        self.database.registrar_pago_factura_proveedor(factura["id"], pagado)
+                        factura = self.database.get_factura_por_compra(compra_id)
+                    compra = self.database.get_compra(compra_id)
+                    response = client.post(url, data={
+                        "proveedor_id": "0", "observaciones": "No guardar", "csrf_token": "test-token",
+                    })
+                    self.assertEqual(response.location, url)
+                    self.assertEqual(self.database.get_compra(compra_id), compra)
+                    self.assertEqual(self.database.get_factura_por_compra(compra_id), factura)
+
+    def test_edicion_compra_a_cuenta_sin_pagos_traslada_una_sola_factura(self):
+        compra_id = self._crear_compra_a_cuenta()
+        factura = self.database.get_factura_por_compra(compra_id)
+        otro_proveedor = self.database.add_proveedor({"nombre": "Proveedor alternativo"})
+        data = {"proveedor_id": str(otro_proveedor), "numero_factura": "TEST-02", "csrf_token": "test-token"}
+        with self.app.test_client() as client:
+            self._login_admin(client)
+            for _ in range(2):
+                response = client.post(f"/compras/{compra_id}/editar", data=data)
+                self.assertEqual(response.location, f"/compras/{compra_id}")
+
+        compra = self.database.get_compra(compra_id)
+        self.assertEqual(compra["proveedor_id"], otro_proveedor)
+        self.assertEqual(compra["proveedor_nombre"], "Proveedor alternativo")
+        self.assertEqual(self.database.get_facturas_proveedor(self.proveedor_id), [])
+        facturas = self.database.get_facturas_proveedor(otro_proveedor)
+        self.assertEqual(len(facturas), 1)
+        self.assertEqual(
+            (facturas[0]["id"], facturas[0]["numero_factura"], facturas[0]["importe"], facturas[0]["pagado"]),
+            (factura["id"], "TEST-02", 300, 0),
+        )
+        with self.assertRaisesRegex(ValueError, "ya no pertenece"):
+            self.database.registrar_pago_factura_proveedor(factura["id"], 100, proveedor_id=self.proveedor_id)
+        self.assertEqual(self.database.get_factura_por_compra(compra_id)["pagado"], 0)
+
+    def test_edicion_compra_a_cuenta_con_pagos_preserva_su_proveedor(self):
+        compra_id = self._crear_compra_a_cuenta()
+        factura = self.database.get_factura_por_compra(compra_id)
+        self.database.registrar_pago_factura_proveedor(factura["id"], 100)
+        otro_proveedor = self.database.add_proveedor({"nombre": "Proveedor alternativo"})
+        with self.app.test_client() as client:
+            self._login_admin(client)
+            response = client.post(f"/compras/{compra_id}/editar", data={
+                "proveedor_id": str(otro_proveedor), "numero_factura": "TEST-02", "csrf_token": "test-token",
+            })
+            self.assertEqual(response.location, f"/compras/{compra_id}")
+            with client.session_transaction() as session:
+                self.assertTrue(any("ya registra pagos" in message for _, message in session["_flashes"]))
+
+        self.assertEqual(self.database.get_compra(compra_id)["proveedor_id"], self.proveedor_id)
+        actualizada = self.database.get_factura_por_compra(compra_id)
+        self.assertEqual(
+            (actualizada["id"], actualizada["proveedor_id"], actualizada["numero_factura"],
+             actualizada["importe"], actualizada["pagado"]),
+            (factura["id"], self.proveedor_id, "TEST-02", 300, 100),
+        )
+        self.assertEqual(self.database.get_facturas_proveedor(otro_proveedor), [])
+
+    def test_edicion_compra_contado_permite_quitar_proveedor(self):
+        producto_id = self._crear_producto("Compra al contado", stock=2)
+        compra_id = self.database.add_compra(self._compra_data(producto_id, costo_unitario=100))
+        with self.app.test_client() as client:
+            self._login_admin(client)
+            response = client.post(f"/compras/{compra_id}/editar", data={
+                "proveedor_id": "0", "observaciones": "Contado", "csrf_token": "test-token",
+            })
+
+        self.assertEqual(response.location, f"/compras/{compra_id}")
+        compra = self.database.get_compra(compra_id)
+        self.assertEqual((compra["proveedor_id"], compra["proveedor_nombre"], compra["observaciones"]), (0, "", "Contado"))
+        self.assertEqual(self._stock_producto(producto_id), 4)
+        self.assertEqual(self.database.q("SELECT id FROM facturas_proveedores"), [])
+
+    def test_edicion_compra_a_cuenta_revierte_ambas_escrituras_si_falla_factura(self):
+        compra_id = self._crear_compra_a_cuenta()
+        compra = self.database.get_compra(compra_id)
+        factura = self.database.get_factura_por_compra(compra_id)
+        otro_proveedor = self.database.add_proveedor({"nombre": "Proveedor alternativo"})
+        self.database.q(
+            """CREATE TRIGGER fallo_factura AFTER UPDATE ON facturas_proveedores
+               BEGIN SELECT RAISE(FAIL, 'Fallo simulado de factura'); END""",
+            commit=True,
+        )
+        url = f"/compras/{compra_id}/editar"
+        with self.app.test_client() as client:
+            self._login_admin(client)
+            with self.assertLogs(self.app.logger, level="ERROR"):
+                response = client.post(url, data={
+                    "proveedor_id": str(otro_proveedor), "numero_factura": "TEST-02", "csrf_token": "test-token",
+                })
+
+        self.assertEqual(response.location, url)
+        self.assertEqual(self.database.get_compra(compra_id), compra)
+        self.assertEqual(self.database.get_factura_por_compra(compra_id), factura)
+
     def test_compra_legacy_incrementa_solo_stock(self):
         producto_id = self._crear_producto("Legacy", stock=3, costo=80, codigo_barras="LEG-BC")
 
