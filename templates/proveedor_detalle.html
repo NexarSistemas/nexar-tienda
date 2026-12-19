@@ -70,7 +70,7 @@
                     <div class="table-responsive">
                         <table class="table table-hover align-middle">
                             <thead class="table-light">
-                                <tr{% if factura.anulada %} class="table-warning-subtle"{% endif %}>
+                                <tr>
                                     <th>Numero</th>
                                     <th>Fecha</th>
                                     <th>Vencimiento</th>
@@ -82,7 +82,7 @@
                             </thead>
                             <tbody>
                                 {% for factura in facturas %}
-                                <tr>
+                                <tr{% if factura.anulada %} class="table-warning-subtle"{% endif %}>
                                     <td>{{ factura.numero_factura or ('Factura #' ~ factura.id) }}</td>
                                     <td>{{ factura.fecha or '-' }}</td>
                                     <td>{{ factura.fecha_vencimiento or '-' }}</td>

@@ -3366,3 +3366,8 @@ Implementar un MVP de permisos basicos admin/empleado con diff minimo, reutiliza
 - Los enlaces permanentes `releases/latest/download` se documentaron como
   activos desde `v1.36.8`; `v1.36.7` queda referenciada solo por sus assets
   legacy históricos.
+
+# 2026-12-19 — fix/proveedor-detalle-facturas
+
+- Se corrigió la ficha de proveedor con facturas, aplicando el resaltado de anulaciones a cada fila.
+- Se agregó cobertura con base temporal para facturas vigentes, anuladas, pagos, ausencia de facturas y permisos.
