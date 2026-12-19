@@ -4040,7 +4040,7 @@ def stock_ajustar(pid):
     variante = resolved["variante"]
     if request.method == "POST":
         try:
-            stock_actual = db.validar_cantidad_producto(producto, request.form.get("stock_actual", stock_row["stock_actual"]) or stock_row["stock_actual"], campo="stock")
+            stock_actual = db.validar_cantidad_producto(producto, request.form.get("stock_actual", stock_row["stock_actual"]) or stock_row["stock_actual"], campo="stock", permitir_cero=True)
         except ValueError as exc:
             flash(str(exc), "warning")
             return redirect(request.url)
