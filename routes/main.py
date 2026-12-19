@@ -17,7 +17,7 @@ import threading
 import platform
 import webbrowser
 from uuid import uuid4
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from functools import wraps
@@ -2738,6 +2738,19 @@ def _copy_sqlite(source: sqlite3.Connection, target: sqlite3.Connection, *, wait
 
     # SQLite confirma la copia al terminar y revierte la escritura si se interrumpe.
     source.backup(target, pages=128, progress=check_progress, sleep=0.05)
+
+
+@contextmanager
+def _restore_source_with_sales_index(backup):
+    if db.has_ventas_detalle_venta_id_index(backup):
+        yield backup
+        return
+
+    # Preparar el índice antes de reemplazar la base activa.
+    with closing(sqlite3.connect("")) as staged:
+        _copy_sqlite(backup, staged)
+        db.ensure_ventas_detalle_venta_id_index(staged)
+        yield staged
 
 
 def _snapshot_backup(source: sqlite3.Connection, now: datetime) -> Path:
@@ -6676,9 +6689,10 @@ def respaldo_restaurar(nombre):
                     version, = active.execute("PRAGMA data_version").fetchone()
                     with closing(_open_backup_db(active_path, mode="ro")) as original:
                         preventive = _snapshot_backup(original, datetime.now())
-                    if active.execute("PRAGMA data_version").fetchone() != (version,):
-                        raise sqlite3.OperationalError("La base activa cambió durante la copia preventiva.")
-                    _copy_sqlite(backup, active, wait=False)
+                    with _restore_source_with_sales_index(backup) as restore_source:
+                        if active.execute("PRAGMA data_version").fetchone() != (version,):
+                            raise sqlite3.OperationalError("La base activa cambió durante la copia preventiva.")
+                        _copy_sqlite(restore_source, active, wait=False)
         except (OSError, sqlite3.DatabaseError):
             logger.exception("No se pudo restaurar el respaldo %s.", nombre)
             message = "No se pudo restaurar el respaldo."

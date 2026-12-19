@@ -90,6 +90,44 @@ class RespaldosTests(unittest.TestCase):
         self.assertEqual(self.restore(source).status_code, 302)
         self.assertIsNone(db.q("SELECT valor FROM config WHERE clave=?", (key,), fetchone=True))
 
+    def test_indice_por_venta_en_instalacion_y_actualizacion(self):
+        with closing(sqlite3.connect(self.active)) as conn:
+            self.assertTrue(db.has_ventas_detalle_venta_id_index(conn))
+            conn.execute("DROP INDEX idx_ventas_detalle_venta_id")
+            self.assertFalse(db.has_ventas_detalle_venta_id_index(conn))
+
+        for _ in range(2):
+            with patch.object(db, "_db_initialized", False):
+                db.init_db()
+        with closing(sqlite3.connect(self.active)) as conn:
+            self.assertEqual(
+                [row[1] for row in conn.execute("PRAGMA index_list(ventas_detalle)")],
+                ["idx_ventas_detalle_venta_id"],
+            )
+
+    def test_reutiliza_indice_completo_equivalente(self):
+        with closing(sqlite3.connect(self.active)) as conn:
+            conn.execute("DROP INDEX idx_ventas_detalle_venta_id")
+            conn.execute("CREATE INDEX idx_legacy ON ventas_detalle(venta_id, producto_id)")
+            db.ensure_ventas_detalle_venta_id_index(conn)
+            self.assertEqual(
+                [row[1] for row in conn.execute("PRAGMA index_list(ventas_detalle)")],
+                ["idx_legacy"],
+            )
+
+    def test_restauracion_crea_indice_en_base_activa(self):
+        source = main._make_backup()
+        with closing(sqlite3.connect(source)) as conn:
+            conn.execute("DROP INDEX idx_ventas_detalle_venta_id")
+        original_bytes = source.read_bytes()
+        db.set_config({"prueba_respaldo": "modificado"})
+
+        self.assertEqual(self.restore(source).status_code, 302)
+        self.assertEqual(self.stored_value(self.active), "original")
+        with closing(sqlite3.connect(self.active)) as conn:
+            self.assertTrue(db.has_ventas_detalle_venta_id_index(conn))
+        self.assertEqual(source.read_bytes(), original_bytes)
+
     def test_restauracion_del_mismo_minuto(self):
         source = main._make_backup()
         original_bytes = source.read_bytes()
