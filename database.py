@@ -704,6 +704,24 @@ def get_auditoria_filtros():
     return {"acciones": acciones, "entidades": entidades}
 
 
+def has_ventas_detalle_venta_id_index(conn):
+    """Reconoce índices completos cuyo primer campo permite buscar por venta."""
+    return conn.execute("""
+        SELECT 1
+        FROM pragma_index_list('ventas_detalle') AS idx
+        JOIN pragma_index_info(idx.name) AS col ON col.seqno = 0
+        WHERE idx.partial = 0 AND col.name = 'venta_id'
+        LIMIT 1
+    """).fetchone() is not None
+
+
+def ensure_ventas_detalle_venta_id_index(conn):
+    if not has_ventas_detalle_venta_id_index(conn):
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_ventas_detalle_venta_id ON ventas_detalle(venta_id)"
+        )
+
+
 def init_db():
     """Inicializa la BD con todas las tablas necesarias para Nexar Tienda."""
     global _db_initialized
@@ -1377,6 +1395,7 @@ def init_db():
     if 'motivo_anulacion' not in columnas_v:
         c.execute("ALTER TABLE ventas ADD COLUMN motivo_anulacion TEXT DEFAULT ''")
 
+    ensure_ventas_detalle_venta_id_index(c)
     columnas_vd = [r['name'] for r in c.execute("PRAGMA table_info(ventas_detalle)").fetchall()]
     if 'costo_unitario' not in columnas_vd:
         c.execute("ALTER TABLE ventas_detalle ADD COLUMN costo_unitario REAL")

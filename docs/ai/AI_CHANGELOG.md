@@ -3371,3 +3371,7 @@ Implementar un MVP de permisos basicos admin/empleado con diff minimo, reutiliza
 
 - Se corrigió la ficha de proveedor con facturas, aplicando el resaltado de anulaciones a cada fila.
 - Se agregó cobertura con base temporal para facturas vigentes, anuladas, pagos, ausencia de facturas y permisos.
+
+# Optimización SQLite de reportes (#259)
+
+- Se crea el índice por venta en el detalle al inicializar o restaurar SQLite, reutilizando índices equivalentes.
