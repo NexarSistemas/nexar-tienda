@@ -6633,7 +6633,6 @@ def respaldo():
         can_use_updates=can_use_updates,
         update_access=update_access,
         ultimo=cfg.get("backup_ultimo", "Nunca"),
-        intervalo=cfg.get("backup_intervalo_h", "24"),
         keep=cfg.get("backup_keep", "10"),
     )
 
@@ -6648,7 +6647,7 @@ def respaldo_ahora():
 @main_bp.route("/respaldo/config", methods=["POST"])
 @admin_required
 def respaldo_config():
-    db.set_config({"backup_intervalo_h": request.form.get("backup_intervalo_h", "24"), "backup_keep": request.form.get("backup_keep", "10")})
+    db.set_config({"backup_keep": request.form.get("backup_keep", "10")})
     return redirect(url_for("respaldo"))
 
 
