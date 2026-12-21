@@ -184,6 +184,42 @@ class PermisosBasicosTests(unittest.TestCase):
         self.database.reconciliar_cc_clientes_desde_ventas()
         return int(venta_id)
 
+    def test_cobro_y_anulacion_desde_clientes_y_caja(self):
+        db = self.database
+        self._abrir_caja()
+        self._crear_venta_fiada()
+        cid = self.cliente_id
+        url = f"/clientes/{cid}/movimiento"
+        with self.app.test_request_context(f"/clientes/{cid}"):
+            self._login_admin()
+            html = self.routes_main.cliente_detalle(cid)
+            self.assertEqual(html.count('name="medio_pago"'), 1)
+            self.assertIn('value="Transferencia"', html)
+        for medio in ("", "Efectivo", "Transferencia"):
+            with self.app.test_request_context(url, method="POST", data={
+                "tipo": "Pago", "haber": "25", "medio_pago": medio, "fecha": "2026-05-19",
+            }):
+                self._login_admin()
+                self.routes_main.cliente_agregar_movimiento(cid)
+        pagos = db.q("SELECT * FROM cc_clientes_mov WHERE cliente_id=? AND tipo='Pago' ORDER BY id", (cid,))
+        self.assertEqual([pago["medio_pago"] for pago in pagos], ["Efectivo", "Transferencia"])
+        self.assertEqual(db.get_saldo_cliente(cid), 250)
+        caja_mid = pagos[0]["caja_movimiento_id"]
+        motivo = {"motivo_anulacion": "Error de carga"}
+        with self.app.test_request_context(f"/caja/movimiento/{caja_mid}/anular", method="POST", data=motivo):
+            self._login_admin()
+            self.routes_main.caja_movimiento_anular(caja_mid)
+        self.assertEqual(db.get_caja_movimiento(caja_mid)["anulado"], 0)
+        for pago in pagos:
+            mid = pago["id"]
+            for _ in range(2):
+                with self.app.test_request_context(f"{url}/{mid}/anular", method="POST", data=motivo):
+                    self._login_admin()
+                    self.routes_main.cliente_anular_movimiento(cid, mid)
+            self.assertEqual(db.get_movimiento_cliente(mid)["anulado"], 1)
+        self.assertEqual(db.get_caja_movimiento(caja_mid)["anulado"], 1)
+        self.assertEqual(db.get_saldo_cliente(cid), 300)
+
     def _crear_pago_cliente(self):
         self._crear_venta_fiada()
         return int(

@@ -3806,9 +3806,9 @@ def get_movimientos_cliente(cid, limit=50):
     )
 
 
-def get_movimiento_cliente(mid):
+def get_movimiento_cliente(mid, *, conn=None):
     """Obtiene un movimiento puntual de cuenta corriente cliente."""
-    return q("SELECT * FROM cc_clientes_mov WHERE id=?", (mid,), fetchone=True)
+    return q("SELECT * FROM cc_clientes_mov WHERE id=?", (mid,), fetchone=True, conn=conn)
 
 
 def agregar_movimiento_cliente(
@@ -3896,6 +3896,9 @@ def registrar_movimiento_cliente_manual(
     )
 
 
+MEDIOS_COBRO_CLIENTE = ("Efectivo", "Transferencia", "Débito", "Crédito", "QR")
+
+
 def registrar_pago_cliente(
     cid,
     monto,
@@ -3910,84 +3913,91 @@ def registrar_pago_cliente(
         raise ValueError("El cliente indicado no existe.")
 
     monto_valor = float(monto or 0)
-    if monto_valor <= 0:
+    if not math.isfinite(monto_valor) or monto_valor <= 0:
         raise ValueError("El monto del pago debe ser mayor a 0.")
 
     fecha_pago = fecha or datetime.now().strftime('%Y-%m-%d')
-    medio_pago_limpio = str(medio_pago or '').strip() or 'Efectivo'
+    medio_pago_limpio = next((medio for medio in MEDIOS_COBRO_CLIENTE if medio.casefold() == str(medio_pago or '').strip().casefold()), None)
+    if medio_pago_limpio is None:
+        raise ValueError("Seleccioná un medio de cobro válido.")
     caja_movimiento_id = None
 
-    if medio_pago_limpio.lower() == 'efectivo':
-        caja = get_caja_abierta()
-        if not caja:
-            raise ValueError("No hay una caja abierta para registrar pagos en efectivo.")
-        fecha_caja = str(caja['fecha_apertura'] or '')[:10]
-        if fecha_pago != fecha_caja:
-            raise ValueError("No podés registrar pagos en efectivo fuera de la caja abierta actual.")
-        motivo_caja = f"Pago CC cliente #{cid}: {cliente['nombre']}"
-        if str(numero_comprobante or '').strip():
-            motivo_caja += f" ({str(numero_comprobante).strip()})"
-        caja_movimiento_id = registrar_movimiento_caja_abierta(
-            "INGRESO",
-            monto_valor,
-            motivo_caja,
-        )
+    with write_transaction() as conn:
+        if medio_pago_limpio.lower() == 'efectivo':
+            caja = get_caja_abierta(cursor=conn)
+            if not caja:
+                raise ValueError("No hay una caja abierta para registrar pagos en efectivo.")
+            fecha_caja = str(caja['fecha_apertura'] or '')[:10]
+            if fecha_pago != fecha_caja:
+                raise ValueError("No podés registrar pagos en efectivo fuera de la caja abierta actual.")
+            motivo_caja = f"Pago CC cliente #{cid}: {cliente['nombre']}"
+            if str(numero_comprobante or '').strip():
+                motivo_caja += f" ({str(numero_comprobante).strip()})"
+            caja_movimiento_id = crear_movimiento_caja(
+                caja["id"],
+                "INGRESO",
+                monto_valor,
+                motivo_caja,
+                conn=conn,
+            )
 
-    return agregar_movimiento_cliente(
-        cid,
-        "Pago",
-        numero_comprobante,
-        debe=0,
-        haber=monto_valor,
-        observaciones=observaciones,
-        fecha=fecha_pago,
-        medio_pago=medio_pago_limpio,
-        caja_movimiento_id=caja_movimiento_id,
-    )
+        return agregar_movimiento_cliente(
+            cid,
+            "Pago",
+            numero_comprobante,
+            debe=0,
+            haber=monto_valor,
+            observaciones=observaciones,
+            fecha=fecha_pago,
+            medio_pago=medio_pago_limpio,
+            caja_movimiento_id=caja_movimiento_id,
+            conn=conn,
+        )
 
 
 def anular_movimiento_cliente(mid, motivo, usuario='', rol=''):
     """Anula un movimiento de cuenta corriente cliente sin borrar historial."""
-    movimiento = get_movimiento_cliente(mid)
-    if not movimiento:
-        raise ValueError("El movimiento indicado no existe.")
-    if int(movimiento['anulado'] or 0):
-        raise ValueError("El movimiento ya está anulado.")
+    with write_transaction() as conn:
+        movimiento = get_movimiento_cliente(mid, conn=conn)
+        if not movimiento:
+            raise ValueError("El movimiento indicado no existe.")
+        if int(movimiento['anulado'] or 0):
+            raise ValueError("El movimiento ya está anulado.")
 
-    tipo_limpio = str(movimiento['tipo'] or '').strip().lower()
-    if int(movimiento['venta_id'] or 0) > 0 or tipo_limpio in {'venta', 'anulación venta', 'anulacion venta'}:
-        raise ValueError("Este movimiento proviene de una venta. Anulá la venta desde Historial para conservar coherencia.")
+        tipo_limpio = str(movimiento['tipo'] or '').strip().lower()
+        if int(movimiento['venta_id'] or 0) > 0 or tipo_limpio in {'venta', 'anulación venta', 'anulacion venta'}:
+            raise ValueError("Este movimiento proviene de una venta. Anulá la venta desde Historial para conservar coherencia.")
 
-    motivo_limpio = str(motivo or '').strip()
-    if not motivo_limpio:
-        raise ValueError("El motivo de anulación es obligatorio.")
+        motivo_limpio = str(motivo or '').strip()
+        if not motivo_limpio:
+            raise ValueError("El motivo de anulación es obligatorio.")
 
-    caja_movimiento_id = int(movimiento['caja_movimiento_id'] or 0)
-    if caja_movimiento_id > 0:
-        anular_caja_movimiento(
-            caja_movimiento_id,
-            f"Anulación de pago en cuenta corriente cliente: {motivo_limpio}",
-            usuario=usuario,
+        caja_movimiento_id = int(movimiento['caja_movimiento_id'] or 0)
+        if caja_movimiento_id > 0:
+            _anular_caja_movimiento(
+                caja_movimiento_id,
+                f"Anulación de pago en cuenta corriente cliente: {motivo_limpio}",
+                usuario, False, conn=conn, pago_cliente_id=mid,
+            )
+
+        marca_tiempo = datetime.now().replace(second=0, microsecond=0).strftime("%Y-%m-%d %H:%M:%S")
+        q(
+            """UPDATE cc_clientes_mov
+            SET anulado=1, anulada_at=?, anulada_por=?, motivo_anulacion=?
+            WHERE id=?""",
+            (marca_tiempo, str(usuario or '').strip(), motivo_limpio, mid),
+            commit=True, conn=conn,
         )
-
-    marca_tiempo = datetime.now().replace(second=0, microsecond=0).strftime("%Y-%m-%d %H:%M:%S")
-    q(
-        """UPDATE cc_clientes_mov
-        SET anulado=1, anulada_at=?, anulada_por=?, motivo_anulacion=?
-        WHERE id=?""",
-        (marca_tiempo, str(usuario or '').strip(), motivo_limpio, mid),
-        commit=True,
-    )
-    registrar_auditoria(
-        "ANULACION_CC_CLIENTE",
-        "cc_cliente",
-        mid,
-        detalle=f"{movimiento['tipo'] or 'Movimiento'} · Cliente #{int(movimiento['cliente_id'] or 0)} · Comprobante: {movimiento['numero_comprobante'] or 'Sin comprobante'}",
-        motivo=motivo_limpio,
-        usuario=usuario,
-        rol=rol,
-    )
-    return get_movimiento_cliente(mid)
+        registrar_auditoria(
+            "ANULACION_CC_CLIENTE",
+            "cc_cliente",
+            mid,
+            detalle=f"{movimiento['tipo'] or 'Movimiento'} · Cliente #{int(movimiento['cliente_id'] or 0)} · Comprobante: {movimiento['numero_comprobante'] or 'Sin comprobante'}",
+            motivo=motivo_limpio,
+            usuario=usuario,
+            rol=rol, conn=conn,
+        )
+        return get_movimiento_cliente(mid, conn=conn)
 
 
 def _ventas_cc_pendientes(conn, cliente_id=None):
@@ -5437,7 +5447,7 @@ def get_caja_abierta(*, cursor=None):
     return q(sql, fetchone=True)
 
 
-def get_caja_movimiento(mid):
+def get_caja_movimiento(mid, *, conn=None):
     """Obtiene un movimiento de caja con estado de su caja."""
     return q(
         """SELECT cm.*, c.estado as caja_estado, c.fecha_apertura, c.fecha_cierre
@@ -5445,7 +5455,7 @@ def get_caja_movimiento(mid):
         LEFT JOIN caja c ON c.id = cm.caja_id
         WHERE cm.id=?""",
         (mid,),
-        fetchone=True,
+        fetchone=True, conn=conn,
     )
 
 
@@ -5493,12 +5503,26 @@ def registrar_movimiento_caja_abierta(tipo, monto, motivo, gasto_id=None, movimi
 
 def anular_caja_movimiento(mid, motivo, usuario="", permitir_vinculado_gasto=False):
     """Marca un movimiento de caja como anulado sin borrarlo."""
-    movimiento = get_caja_movimiento(mid)
+    with write_transaction() as conn:
+        return _anular_caja_movimiento(mid, motivo, usuario, permitir_vinculado_gasto, conn=conn)
+
+
+def _anular_caja_movimiento(mid, motivo, usuario, permitir_vinculado_gasto, *, conn, pago_cliente_id=None):
+    movimiento = get_caja_movimiento(mid, conn=conn)
     if not movimiento:
         raise ValueError("El movimiento de caja indicado no existe.")
     if movimiento["tipo"] == MOVIMIENTO_VENTA_POS:
         raise ValueError("Anulá la venta desde Historial de ventas para corregir su movimiento de caja.")
+    vinculado = q(
+        "SELECT id FROM cc_clientes_mov WHERE caja_movimiento_id=? AND id IS NOT ? LIMIT 1",
+        (mid, pago_cliente_id), fetchone=True, conn=conn,
+    )
+    if vinculado:
+        raise ValueError("Anulá el pago desde Clientes para conservar el saldo de la cuenta corriente.")
     if int(movimiento["anulado"] or 0):
+        if pago_cliente_id is not None:
+            # El pago histórico puede seguir activo si antes se anuló solo desde Caja.
+            return movimiento
         raise ValueError("El movimiento seleccionado ya estÃ¡ anulado.")
     if int(movimiento["gasto_id"] or 0) > 0 and not permitir_vinculado_gasto:
         raise ValueError("Este movimiento estÃ¡ vinculado a un gasto. Modificalo desde Gastos para conservar coherencia.")
@@ -5508,8 +5532,8 @@ def anular_caja_movimiento(mid, motivo, usuario="", permitir_vinculado_gasto=Fal
     if not motivo_limpio:
         raise ValueError("El motivo de anulación es obligatorio.")
     marca_tiempo = datetime.now().replace(second=0, microsecond=0).strftime("%Y-%m-%d %H:%M:%S")
-    _marcar_movimiento_anulado(mid, motivo_limpio, usuario, marca_tiempo)
-    return get_caja_movimiento(mid)
+    _marcar_movimiento_anulado(mid, motivo_limpio, usuario, marca_tiempo, conn=conn)
+    return get_caja_movimiento(mid, conn=conn)
 
 
 def _marcar_movimiento_anulado(mid, motivo_limpio, usuario, marca_tiempo, *, conn=None):

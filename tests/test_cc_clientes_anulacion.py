@@ -133,6 +133,69 @@ class CuentaCorrienteClientesSeguraTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.database.anular_movimiento_cliente(movimiento_id, "Segundo intento", usuario="admin")
 
+    def test_medios_no_efectivos_conservan_el_medio_y_no_afectan_caja(self):
+        db = self.database
+        self._crear_venta_fiada()
+        for medio in ("Transferencia", "Débito", "Crédito", "QR"):
+            with self.subTest(medio=medio):
+                mid = db.registrar_pago_cliente(self.cliente_id, 25, medio_pago=medio)
+                pago = db.get_movimiento_cliente(mid)
+                self.assertEqual(pago["medio_pago"], medio)
+                self.assertIsNone(pago["caja_movimiento_id"])
+                self.assertEqual(db.get_saldo_cliente(self.cliente_id), 275)
+                db.anular_movimiento_cliente(mid, "Error")
+                self.assertEqual(db.get_saldo_cliente(self.cliente_id), 300)
+        self.assertEqual(db.q("SELECT id FROM caja_movimientos"), [])
+        with self.assertRaises(ValueError):
+            db.registrar_pago_cliente(self.cliente_id, 25, medio_pago="")
+
+    def test_caja_bloquea_pago_vinculado_y_clientes_recupera_anulacion_historica(self):
+        db = self.database
+        caja = self._abrir_caja()
+        self._crear_venta_fiada()
+        mid = db.registrar_pago_cliente(self.cliente_id, 25, fecha="2026-05-19")
+        caja_mid = db.get_movimiento_cliente(mid)["caja_movimiento_id"]
+        with self.assertRaisesRegex(ValueError, "desde Clientes"):
+            db.anular_caja_movimiento(caja_mid, "Error")
+        self.assertEqual(db.get_saldo_cliente(self.cliente_id), 275)
+        self.assertEqual(db.get_caja_movimiento(caja_mid)["anulado"], 0)
+
+        db.q("UPDATE caja SET estado=0 WHERE id=?", (caja,), commit=True)
+        with self.assertRaisesRegex(ValueError, "caja cerrada"):
+            db.anular_movimiento_cliente(mid, "Error")
+        db._marcar_movimiento_anulado(caja_mid, "Anulación histórica", "admin", "2026-05-19 10:00:00")
+        historico = dict(db.get_caja_movimiento(caja_mid))
+        db.anular_movimiento_cliente(mid, "Regularización")
+        self.assertEqual(dict(db.get_caja_movimiento(caja_mid)), historico)
+        self.assertEqual(db.get_saldo_cliente(self.cliente_id), 300)
+
+    def test_fallo_de_pago_o_auditoria_revierte_todas_las_escrituras(self):
+        import sqlite3
+
+        db = self.database
+        self._abrir_caja()
+        self._crear_venta_fiada()
+        caja_antes = [dict(row) for row in db.q("SELECT * FROM caja_movimientos")]
+        db.q("""CREATE TRIGGER fallo_pago AFTER INSERT ON cc_clientes_mov
+                BEGIN SELECT RAISE(FAIL, 'Fallo simulado'); END""", commit=True)
+        with self.assertRaises(sqlite3.IntegrityError):
+            db.registrar_pago_cliente(self.cliente_id, 25, fecha="2026-05-19")
+        self.assertEqual([dict(row) for row in db.q("SELECT * FROM caja_movimientos")], caja_antes)
+        self.assertEqual(db.get_saldo_cliente(self.cliente_id), 300)
+        db.q("DROP TRIGGER fallo_pago", commit=True)
+        mid = db.registrar_pago_cliente(self.cliente_id, 25, fecha="2026-05-19")
+        caja_mid = db.get_movimiento_cliente(mid)["caja_movimiento_id"]
+        db.q("""CREATE TRIGGER fallo_auditoria AFTER INSERT ON auditoria
+                BEGIN SELECT RAISE(FAIL, 'Fallo simulado'); END""", commit=True)
+        with self.assertRaises(sqlite3.IntegrityError):
+            db.anular_movimiento_cliente(mid, "Error")
+        self.assertEqual(db.get_movimiento_cliente(mid)["anulado"], 0)
+        self.assertEqual(db.get_caja_movimiento(caja_mid)["anulado"], 0)
+        self.assertEqual(db.get_saldo_cliente(self.cliente_id), 275)
+        db.q("DROP TRIGGER fallo_auditoria", commit=True)
+        db.anular_movimiento_cliente(mid, "Reintento")
+        self.assertEqual(db.get_saldo_cliente(self.cliente_id), 300)
+
     def test_anular_venta_fiada_compensa_deuda_y_conserva_historial(self):
         venta_id = self._crear_venta_fiada()
 
