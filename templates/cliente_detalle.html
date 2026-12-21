@@ -133,36 +133,6 @@
                 </div>
                 <div class="card-body">
                     <div class="row text-center">
-                        <div class="col-md-6 d-none">
-                            <label for="medio_pago" class="form-label">Medio de Pago</label>
-                            <select class="form-select" id="medio_pago" name="medio_pago">
-                                <option value="Efectivo">Efectivo</option>
-                                <option value="Transferencia">Transferencia</option>
-                                <option value="DÃƒÆ’Ã‚Â©bito">DÃƒÆ’Ã‚Â©bito</option>
-                                <option value="CrÃƒÆ’Ã‚Â©dito">CrÃƒÆ’Ã‚Â©dito</option>
-                                <option value="QR">QR</option>
-                            </select>
-                        </div>
-                        <div class="col-md-6 d-none">
-                            <label for="medio_pago" class="form-label">Medio de Pago</label>
-                            <select class="form-select" id="medio_pago" name="medio_pago">
-                                <option value="Efectivo">Efectivo</option>
-                                <option value="Transferencia">Transferencia</option>
-                                <option value="DÃƒÆ’Ã‚Â©bito">DÃƒÆ’Ã‚Â©bito</option>
-                                <option value="CrÃƒÆ’Ã‚Â©dito">CrÃƒÆ’Ã‚Â©dito</option>
-                                <option value="QR">QR</option>
-                            </select>
-                        </div>
-                        <div class="col-md-6 d-none">
-                            <label for="medio_pago" class="form-label">Medio de Pago</label>
-                            <select class="form-select" id="medio_pago" name="medio_pago">
-                                <option value="Efectivo">Efectivo</option>
-                                <option value="Transferencia">Transferencia</option>
-                                <option value="DÃƒÆ’Ã‚Â©bito">DÃƒÆ’Ã‚Â©bito</option>
-                                <option value="CrÃƒÆ’Ã‚Â©dito">CrÃƒÆ’Ã‚Â©dito</option>
-                                <option value="QR">QR</option>
-                            </select>
-                        </div>
                         <div class="col-6">
                             <div class="h4 mb-0 text-primary">{{ estadisticas.total_compras }}</div>
                             <small class="text-muted">Compras</small>
@@ -377,7 +347,6 @@
     <div class="modal-dialog">
         <div class="modal-content">
             <form method="POST" action="{{ url_for('cliente_agregar_movimiento', cid=cliente.id) }}">
-                <input type="hidden" name="medio_pago" value="Efectivo">
                 <div class="modal-header">
                     <h5 class="modal-title">
                         <i class="fas fa-plus me-2"></i>
@@ -399,6 +368,15 @@
                                 <option value="Nota de Crédito">Nota de Crédito</option>
                             </select>
                             <div class="form-text">Las ventas fiadas se generan desde el Punto de Venta para conservar deuda e historial.</div>
+                        </div>
+                        <div class="col-md-6" id="medioPagoWrapper">
+                            <label for="medio_pago" class="form-label">Medio de cobro</label>
+                            <select class="form-select" id="medio_pago" name="medio_pago" required>
+                                <option value="">Seleccioná un medio</option>
+                                {% for medio in medios_cobro %}
+                                <option value="{{ medio }}">{{ medio }}</option>
+                                {% endfor %}
+                            </select>
                         </div>
                         <div class="col-12">
                             <label for="numero_comprobante" class="form-label">Número de Comprobante</label>
@@ -539,6 +517,7 @@ document.addEventListener('DOMContentLoaded', function () {
         }
         if (medioPagoSelect) {
             medioPagoSelect.required = esPago;
+            medioPagoSelect.disabled = !esPago;
         }
     }
 

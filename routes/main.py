@@ -4950,6 +4950,7 @@ def cliente_detalle(cid):
     db.reconciliar_cc_clientes_desde_ventas()
     return render_template(
         "cliente_detalle.html",
+        medios_cobro=db.MEDIOS_COBRO_CLIENTE,
         cliente=db.get_cliente(cid),
         saldo=db.get_saldo_cliente(cid),
         movimientos=db.get_movimientos_cliente(cid),
@@ -4973,7 +4974,7 @@ def cliente_agregar_movimiento(cid):
                 numero_comprobante=request.form.get("numero_comprobante", ""),
                 observaciones=request.form.get("observaciones", ""),
                 fecha=request.form.get("fecha", ""),
-                medio_pago=request.form.get("medio_pago", "Efectivo"),
+                medio_pago=request.form.get("medio_pago", ""),
             )
             flash("Pago registrado correctamente.", "success")
         else:

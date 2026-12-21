@@ -2,6 +2,15 @@
 
 Registro de avances hechos por Codex, Copilot, Gemini o ChatGPT.
 
+## 2026-12-21 — Codex — fix/209-integridad-pagos-caja
+
+- Issue #209. Clientes exige elegir el medio de cobro y solo el efectivo
+  genera un ingreso en Caja. El alta confirma el pago y el ingreso juntos.
+- La anulación desde Clientes confirma el pago, su movimiento asociado y
+  la auditoría en una transacción. Caja bloquea la anulación independiente.
+- Si antes se anuló solo el ingreso, Clientes permite completar la anulación
+  histórica conservando el movimiento de caja original.
+
 ## 2026-12-18 — Codex — fix/208-consistencia-compras-deuda
 
 - Issue #208. La edición de compras a cuenta requiere proveedor y guarda
