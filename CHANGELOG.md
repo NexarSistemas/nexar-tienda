@@ -4,6 +4,17 @@ Todos los cambios importantes de este proyecto se documentan en este archivo.
 
 ---
 
+## [1.37.3]
+
+### Fixed
+
+- Se corrige la apertura de fichas de proveedores con facturas (#257).
+- Se optimizan las consultas de reportes y estadísticas con índices SQLite (#259, #260).
+- El ajuste de inventario admite stock final cero y conserva el movimiento con su motivo (#205).
+- Las compras a cuenta requieren proveedor y mantienen su factura y deuda consistentes al editar (#208).
+- Los cobros de clientes permiten elegir el medio de pago. Solo el efectivo ingresa a caja y las anulaciones conservan la consistencia entre ambos registros (#209).
+- La pantalla de respaldos muestra la retención y retira el intervalo que no generaba copias automáticas (#221).
+
 ## [1.37.2] - 2026-12-16
 
 ### Fixed
