@@ -1,5 +1,7 @@
 import importlib
 import json
+import shutil
+import subprocess
 import os
 import sys
 import tempfile
@@ -2804,6 +2806,66 @@ class LicenseIntegrationTests(unittest.TestCase):
         self.assertIn("Start-Process -FilePath $InstallerPath", script)
         self.assertIn("Write-Status 'ready_restart'", script)
         self.assertIn(str(installer), script)
+
+    def test_windows_update_helper_tiene_sintaxis_powershell_valida(self):
+        powershell = shutil.which("powershell") or shutil.which("pwsh")
+        if not powershell:
+            self.skipTest("PowerShell no está disponible para analizar el helper")
+        script_path = Path(self.temp_dir.name) / "launcher.ps1"
+        script_path.write_text(self.routes_main._build_windows_update_launcher_script(
+            installer=Path(self.temp_dir.name) / "instalador.exe", target_version="1.37.3",
+        ), encoding="utf-8")
+        parse = (
+            "$tokens = $null; $errors = $null; "
+            "[System.Management.Automation.Language.Parser]::ParseFile("
+            f"'{str(script_path).replace(chr(39), chr(39) * 2)}', [ref]$tokens, [ref]$errors) | Out-Null; "
+            "if ($errors.Count) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 }"
+        )
+        result = subprocess.run(
+            [powershell, "-NoProfile", "-Command", parse],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_windows_update_helper_redirige_salida_y_registra_codigo(self):
+        directory = Path(self.temp_dir.name)
+        with mock.patch.object(self.routes_main, "UPDATE_DIR", directory), \
+             mock.patch.object(self.routes_main, "LOG_DIR", directory), \
+             mock.patch.object(self.routes_main.subprocess, "Popen") as popen:
+            self.routes_main._launch_windows_update_helper(
+                installer=directory / "instalador.exe", target_version="1.37.3",
+            )
+        args, options = popen.call_args
+        self.assertEqual(options["stderr"], subprocess.STDOUT)
+        self.assertEqual(Path(options["stdout"].name), directory / "update-helper-output.log")
+        self.assertIn("Helper PowerShell finalizado con codigo", args[0][-1])
+        self.assertIn("$LASTEXITCODE", args[0][-1])
+
+    @unittest.skipUnless(shutil.which("powershell"), "PowerShell no está disponible")
+    def test_supervisor_guarda_error_y_codigo_de_helper(self):
+        directory = Path(self.temp_dir.name)
+        real_popen = subprocess.Popen
+        processes = []
+
+        def launch(*args, **kwargs):
+            process = real_popen(*args, **kwargs)
+            processes.append(process)
+            return process
+
+        with mock.patch.object(self.routes_main, "UPDATE_DIR", directory), \
+             mock.patch.object(self.routes_main, "LOG_DIR", directory), \
+             mock.patch.object(self.routes_main, "_build_windows_update_launcher_script",
+                               return_value=f"Add-Content -LiteralPath '{directory / 'update-installer.log'}' -Value 'inicio helper'; Write-Error 'error simulado'; exit 7"), \
+             mock.patch.object(self.routes_main.subprocess, "Popen", side_effect=launch):
+            self.routes_main._launch_windows_update_helper(
+                installer=directory / "instalador.exe", target_version="1.37.3",
+            )
+            result = processes[0].wait(timeout=30)
+            self.assertEqual(result, 7, (directory / "update-helper-output.log").read_bytes().decode("utf-8", errors="replace"))
+        log = (directory / "update-helper-output.log").read_bytes().decode("utf-8", errors="replace")
+        self.assertIn("inicio helper", (directory / "update-installer.log").read_text())
+        self.assertIn("error simulado", log)
+        self.assertIn("7", log)
 
     def test_consume_windows_update_status_sincroniza_config_y_limpia_archivo(self):
         status_path = Path(self.temp_dir.name) / "windows_update_status.json"

@@ -2515,7 +2515,7 @@ function Write-Log([string]$Message) {{
     if ($logDir -and -not (Test-Path $logDir)) {{
         New-Item -ItemType Directory -Path $logDir -Force | Out-Null
     }}
-    Add-Content -Path $LogPath -Value ("[{0}] {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message)
+    Add-Content -Path $LogPath -Value ("[{{0}}] {{1}}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message)
 }}
 
 function Write-Status([string]$Status, [string]$ErrorMessage = '') {{
@@ -2557,14 +2557,14 @@ if (Get-Process -Id $AppPid -ErrorAction SilentlyContinue) {{
     Start-Sleep -Seconds 2
 }}
 
-$remaining = @(Get-AppProcesses())
+$remaining = @(Get-AppProcesses)
 if ($remaining.Count -gt 0) {{
     Write-Log ("Procesos remanentes detectados: " + (($remaining | ForEach-Object {{ $_.ProcessId }}) -join ', '))
     $remaining | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}
     Start-Sleep -Seconds 2
 }}
 
-$stillRunning = @(Get-AppProcesses())
+$stillRunning = @(Get-AppProcesses)
 if ($stillRunning.Count -gt 0) {{
     $message = "No se pudo cerrar completamente Nexar Comercio antes de iniciar el instalador."
     Write-Log $message
@@ -2605,7 +2605,7 @@ def _launch_windows_update_helper(*, installer: Path, target_version: str) -> No
     script_content = _build_windows_update_launcher_script(installer=installer, target_version=target_version)
     launcher_path.write_text(script_content, encoding="utf-8")
     creation_flags = 0
-    for flag_name in ("DETACHED_PROCESS", "CREATE_NEW_PROCESS_GROUP"):
+    for flag_name in ("CREATE_NO_WINDOW", "CREATE_NEW_PROCESS_GROUP"):
         creation_flags |= int(getattr(subprocess, flag_name, 0))
 
     logger.info(
@@ -2614,19 +2614,21 @@ def _launch_windows_update_helper(*, installer: Path, target_version: str) -> No
         target_version,
         launcher_path,
     )
-    subprocess.Popen(
-        [
-            "powershell.exe",
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            str(launcher_path),
-        ],
-        creationflags=creation_flags,
-        close_fds=True,
-        cwd=str(update_dir),
+    # El supervisor conserva errores incluso después del cierre de la app.
+    command = (
+        f"& powershell.exe -NoProfile -ExecutionPolicy Bypass -File '{_powershell_literal(launcher_path)}'; "
+        "$code = $LASTEXITCODE; "
+        "Write-Output ('Helper PowerShell finalizado con codigo ' + $code); exit $code"
     )
+    with (log_dir / "update-helper-output.log").open("a", encoding="utf-8") as helper_log:
+        subprocess.Popen(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
+            creationflags=creation_flags,
+            close_fds=True,
+            cwd=str(update_dir),
+            stdout=helper_log,
+            stderr=subprocess.STDOUT,
+        )
 
 
 def _update_install_state(current_version: str | None = None) -> dict:
