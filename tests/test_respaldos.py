@@ -65,6 +65,45 @@ class RespaldosTests(unittest.TestCase):
                 "SELECT valor FROM config WHERE clave='prueba_respaldo'"
             ).fetchone()[0]
 
+    def test_configuracion_de_retencion_preserva_intervalo_historico(self):
+        db.set_config({"backup_intervalo_h": "7", "backup_keep": "10"})
+        response = self.client.post("/respaldo/config", data={"backup_keep": "2"})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(db.get_config()["backup_intervalo_h"], "7")
+        self.assertEqual(db.get_config()["backup_keep"], "2")
+        for _ in range(3):
+            self.assertEqual(self.client.post("/respaldo/ahora").status_code, 302)
+        copies = list(self.backups.glob("*.db"))
+        self.assertEqual(len(copies), 2)
+        for copy in copies:
+            with closing(sqlite3.connect(copy)) as conn:
+                self.assertEqual(conn.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+                self.assertEqual(conn.execute(
+                    "SELECT valor FROM config WHERE clave='backup_intervalo_h'"
+                ).fetchone()[0], "7")
+        db.set_config({"prueba_respaldo": "modificado"})
+        self.assertEqual(self.restore(copies[-1]).status_code, 302)
+        self.assertEqual(self.stored_value(self.active), "original")
+        self.assertEqual(db.get_config()["backup_intervalo_h"], "7")
+
+    def test_interfaz_muestra_retencion_sin_intervalo(self):
+        from jinja2 import Environment, FileSystemLoader, DictLoader, ChoiceLoader, select_autoescape
+        template_dir = Path(__file__).resolve().parent.parent / "templates"
+        env = Environment(loader=ChoiceLoader([DictLoader({"base.html": "{% block content %}{% endblock %}"}), FileSystemLoader(template_dir)]), autoescape=select_autoescape())
+        env.globals["url_for"] = lambda endpoint, **kwargs: "/test"
+        env.globals["csrf_token"] = lambda: "test"
+        env.globals["modulo_activo"] = lambda *args: False
+        env.globals["get_config_valor"] = lambda key, default=None: default
+        html = env.get_template("respaldo.html").render(
+            keep="2", ultimo="Nunca", archivos=[], actualizaciones=[],
+            can_use_updates=False, update_access={"mensaje": ""}, update_info={},
+            update_state={}, session={"user": {"rol": "Administrador"}}, config={}, request=None,
+        )
+        self.assertIn("Retención de copias", html)
+        self.assertIn('name="backup_keep"', html)
+        self.assertNotIn('name="backup_intervalo_h"', html)
+        self.assertNotIn("Programación", html)
+
     def test_respaldos_simultaneos_del_mismo_minuto(self):
         with ThreadPoolExecutor(max_workers=2) as pool:
             first, second = pool.map(lambda _: main._make_backup(), range(2))

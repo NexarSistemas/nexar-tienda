@@ -19,13 +19,9 @@
 
       <!-- Configuración -->
       <div class="card shadow-sm">
-        <div class="card-header bg-white"><strong>Programación</strong></div>
+        <div class="card-header bg-white"><strong>Retención de copias</strong></div>
         <div class="card-body">
           <form method="POST" action="{{ url_for('respaldo_config') }}">
-            <div class="mb-3">
-              <label class="form-label small">Intervalo (horas)</label>
-              <input type="number" name="backup_intervalo_h" class="form-control" value="{{ intervalo }}" min="1">
-            </div>
             <div class="mb-3">
               <label class="form-label small">Copias a conservar</label>
               <input type="number" name="backup_keep" class="form-control" value="{{ keep }}" min="1">
