@@ -1,4 +1,4 @@
-# Nexar Comercio v1.37.3
+# Nexar Comercio v1.37.4
 
 Sistema integral de gestion comercial para tiendas y comercios minoristas.
 `Nexar Comercio` es la marca visible del producto. `nexar-tienda` se mantiene
@@ -8,7 +8,7 @@ y artefactos existentes.
 Estado actual:
 
 - Estado del repositorio: activo
-- Version actual: `1.37.3`
+- Version actual: `1.37.4`
 - Contexto central del ecosistema: repo externo `nexar-ai-context`, archivo `CONTEXTO_NEXAR.md`
 - Nombre comercial visible: `Nexar Comercio`.
 - Identificador tecnico vigente del repositorio y del producto: `nexar-tienda`.

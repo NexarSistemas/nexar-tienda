@@ -4,6 +4,12 @@ Todos los cambios importantes de este proyecto se documentan en este archivo.
 
 ---
 
+## [1.37.4]
+
+### Fixed
+
+- Se corrige el inicio automático del instalador de actualizaciones en Windows y se registra la salida y el código de finalización del helper (#264).
+
 ## [1.37.3]
 
 ### Fixed
